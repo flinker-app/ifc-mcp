@@ -28,20 +28,26 @@ download link. If you ask to view a model, IFC MCP opens a local viewer link.
 If your AI client does not open that link automatically, open it in your
 browser.
 
-The browser viewer and generated downloads share one localhost HTTP server per
-IFC MCP process. It tries port `8765` and automatically selects a free port if
-that port is occupied. Open the complete viewer URL returned by the tool.
-The token after `#` authorizes access to models and view state and stays valid
-until IFC MCP stops. Clearing the viewer keeps that server running. Disconnecting
-or stopping IFC MCP closes the server and expires its temporary download links.
+The desktop MCP tools open an IFC session on the first call and return a
+`session_id`. Clients must pass that ID on follow-up calls,
+including file handoff retries and viewer actions. A call without an ID starts
+a clean session. Each session has its own approved files, viewer state,
+downloads, and Pyodide worker, including when chats share an MCP connection.
+
+Each viewer has a stable localhost URL within its IFC session. Open the complete
+URL, including the token after `#`. A session expires after an hour without
+an IFC tool call.
+If 16 sessions are open, a new session replaces the least recently used idle one.
+Disconnecting IFC MCP closes its sessions and expires their download links.
 
 Large IFC files can take more than a minute to process. Cancelling a request
 terminates its local Python worker. The next call starts a fresh runtime.
 
 The package includes Pyodide 0.28.3, the checksum-verified IfcOpenShell wheel,
-and the other Python packages needed for offline execution. `run-python` starts
-a fresh sandbox for each call. The desktop CLI uses the platform sandbox, and
-the browser entry runs Python in a sandboxed iframe with its own worker.
+and the Python packages needed for offline execution. Pyodide stays warm across
+file changes within an IFC session. Five minutes without an IFC tool call or
+revoking a used file approval clears the worker. The next Python call starts a
+fresh runtime.
 
 IFC MCP accepts IFC and IFCZIP files.
 
@@ -345,6 +351,9 @@ When serving the built browser entry, serve `python-worker-browser.js` and the
 `python/` directory beside it. The sandbox loads these assets before executing
 Python. The browser host must allow a sandboxed iframe and a blob worker.
 
+Use one browser host per session. Python can retain data between calls. Call
+`host.resetPythonSession()` when the session ends or file access is revoked.
+
 </details>
 
 ## Local Development
@@ -384,6 +393,21 @@ After building, `npm run test:installed` installs a local tarball and tests the
 desktop sandbox. Add `-- --browser` to test the browser sandbox from the same
 tarball. The release workflow runs the desktop test on Windows, macOS and Linux
 before publishing.
+
+A successful publish of a new npm version queues **Publish MCP Registry** for
+that commit. The `mcp-registry` environment in GitHub repository settings holds
+the job for 60 minutes before assigning a runner. The job then checks npm once
+and publishes the listing if the version is visible. If npm needs more time,
+rerun the job or start **Publish MCP Registry** manually from `main`.
+
+Run `npm run benchmark:ifcopenshell -- --session` to check the desktop workflow
+with Codex and `gpt-5.6-luna`. It requires a signed-in Codex CLI and Chromium
+from `npx playwright install chromium`. The benchmark sends four ordinary IFC
+requests in one native Codex chat connected to the built server. Codex performs
+file handoff in its terminal and chooses whether to reuse or start a session.
+The report at `.ifc-mcp/ifcopenshell-session-benchmark.json` records those
+choices and measures Python MCP call time separately from prompt-to-answer
+time. Use `--model` or `--effort` after `--session` to override the defaults.
 
 To compare resource use with another checkout, install its npm dependencies and
 run `npm run benchmark:ifcopenshell -- --memory <checkout> [model.ifc ...]`.

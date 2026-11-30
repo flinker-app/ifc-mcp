@@ -8,7 +8,16 @@ const MAX_TOTAL_DOWNLOAD_BYTES = 100 * 1024 * 1024;
 
 const downloads = new Map();
 
-export function addDownload({ name, bytes, type = "application/octet-stream", sdkPath = null }) {
+export function createDownloadStore() {
+  const owner = Symbol();
+  return {
+    addDownload: input => addDownload(input, owner),
+    getDownload: id => getDownload(id, owner),
+    clearDownloads: () => clearDownloads(owner),
+  };
+}
+
+export function addDownload({ name, bytes, type = "application/octet-stream", sdkPath = null }, owner) {
   pruneExpiredDownloads();
 
   const buffer = Buffer.from(bytes || []);
@@ -26,6 +35,7 @@ export function addDownload({ name, bytes, type = "application/octet-stream", sd
   const expiresAt = createdAt + DOWNLOAD_TTL_MS;
   downloads.set(id, {
     id,
+    owner,
     name: safeName,
     bytes: buffer,
     type: safeContentType(type),
@@ -37,17 +47,19 @@ export function addDownload({ name, bytes, type = "application/octet-stream", sd
   return publicDownload(downloads.get(id));
 }
 
-export function getDownload(id) {
+export function getDownload(id, owner) {
   pruneExpiredDownloads();
   const download = downloads.get(String(id || ""));
-  if (!download) {
+  if (!download || download.owner !== owner) {
     return null;
   }
   return download;
 }
 
-export function clearDownloads() {
-  downloads.clear();
+export function clearDownloads(owner) {
+  for (const [id, download] of downloads) {
+    if (download.owner === owner) downloads.delete(id);
+  }
 }
 
 export const resetDownloadsForTests = clearDownloads;

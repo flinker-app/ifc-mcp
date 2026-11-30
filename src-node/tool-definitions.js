@@ -25,7 +25,8 @@ Runtime context: Pyodide uses
 the bundled Pyodide ${PYODIDE_VERSION} runtime and IfcOpenShell ${IFCOPENSHELL_BUILD.version} (${IFCOPENSHELL_BUILD.revision}).
 The package set includes micropip, ifcopenshell, numpy, pandas,
 matplotlib, shapely, bcf-client, ifcclash, plotly, and typing-extensions.
-Each call has a fresh namespace and only the attached input files.
+Each call runs in a fresh namespace and mounts the files listed in its inputs.
+The worker can retain data across calls in the same session. Terminal handoff IDs can be used once.
 Keep the opened model assigned to a variable while accessing its entities.
 Native IFC-to-SVG export is unavailable in this runtime.
 
@@ -150,6 +151,17 @@ else:
 ];
 
 export const IFC_MCP_TOOL_NAMES = IFC_MCP_TOOL_DEFINITIONS.map((tool) => tool.name);
+
+export function withDesktopSession(tool) {
+  const usage = "For a new IFC workflow, omit session_id and capture the returned ID. Pass it automatically on every follow-up IFC tool call in this workflow, including handoff retries and viewer actions. Keep it private and use only an ID issued in this conversation. If it has expired, omit it and reattach the inputs.";
+  return {
+    ...tool,
+    description: tool.description + "\n\n" + usage,
+    schema: tool.schema.extend({
+      session_id: z.string().min(1).optional().describe("IFC session_id from a preceding IFC tool result in this conversation. Omit to start a clean session."),
+    }),
+  };
+}
 
 export function getIfcMcpToolDefinition(name) {
   return IFC_MCP_TOOL_DEFINITIONS.find((tool) => tool.name === name) || null;

@@ -2,14 +2,12 @@ import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { toolResult, toolError } from "./tool-results.js";
 import { abortable } from "./operations.js";
-import {
-  IFC_MCP_TOOL_DEFINITIONS,
-  getIfcMcpToolDefinition,
-} from "./tool-definitions.js";
+import { IFC_MCP_TOOL_DEFINITIONS } from "./tool-definitions.js";
 
 export function createIfcMcpToolHost({
   handlers = {},
   defaultHandlers = {},
+  tools = IFC_MCP_TOOL_DEFINITIONS,
   context = {},
   onCall = null,
   timeoutMs = 600_000,
@@ -24,10 +22,10 @@ export function createIfcMcpToolHost({
   };
 
   const host = {
-    tools: IFC_MCP_TOOL_DEFINITIONS,
+    tools,
 
     async callTool(name, args = {}, { signal } = {}) {
-      const tool = getIfcMcpToolDefinition(name);
+      const tool = tools.find(tool => tool.name === name);
       if (!tool) {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unknown IFC MCP tool: ${name}`);
       }

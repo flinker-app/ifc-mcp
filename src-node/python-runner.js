@@ -20,6 +20,7 @@ export async function executeIfcPython({
   workingDirectory = null,
   maxOutputChars = DEFAULT_MAX_OUTPUT_CHARS,
   runtime = localPython,
+  publishDownload = createDownloadUrl,
   signal,
 }) {
   signal?.throwIfAborted();
@@ -31,7 +32,7 @@ export async function executeIfcPython({
   const inputFiles = attachments === null ? resolveInputFiles(files) : resolveAttachments(attachments);
 
   try {
-    const output = await runRuntime({ code, inputFiles, runtime, signal });
+    const output = await runRuntime({ code, inputFiles, runtime, publishDownload, signal });
     const streams = extractStreams(output);
     return {
       ok: output.runtimeStatus !== "error",
@@ -67,8 +68,8 @@ export async function executeIfcPython({
   }
 }
 
-async function runRuntime({ code, inputFiles, runtime, signal }) {
-  const files = await buildRuntimeInputFiles(inputFiles, runtime === localPython);
+async function runRuntime({ code, inputFiles, runtime, publishDownload, signal }) {
+  const files = await buildRuntimeInputFiles(inputFiles, runtime === localPython || runtime.readsLocalFiles);
   signal?.throwIfAborted();
   if (runningRuntimes.has(runtime)) throw new Error("The previous Python call is still running. Wait for it to finish.");
   runningRuntimes.add(runtime);
@@ -78,7 +79,7 @@ async function runRuntime({ code, inputFiles, runtime, signal }) {
     if (typeof runtime.runPythonInWorker === "function") {
       output = await runtime.runPythonInWorker(code, files, { requestId, signal });
       signal?.throwIfAborted();
-      return await formatWorkerOutput(output, files);
+      return await formatWorkerOutput(output, files, publishDownload);
     }
     throw new Error("Python runtime does not expose runPythonInWorker.");
   } finally {
@@ -89,7 +90,7 @@ async function runRuntime({ code, inputFiles, runtime, signal }) {
   }
 }
 
-async function formatWorkerOutput(worker, files) {
+async function formatWorkerOutput(worker, files, publishDownload) {
   const rawResult = worker?.result;
   const output =
     rawResult && typeof rawResult === "object" && !Array.isArray(rawResult)
@@ -107,7 +108,7 @@ async function formatWorkerOutput(worker, files) {
   const uploadedFiles = uploadedFileMetas(files);
   output.file = uploadedFiles[0] || null;
   output.filesUsed = uploadedFiles;
-  output.savedFiles = await exposeRuntimeFiles(Array.isArray(worker?.files) ? worker.files : []);
+  output.savedFiles = await exposeRuntimeFiles(Array.isArray(worker?.files) ? worker.files : [], publishDownload);
   output.files = output.savedFiles;
 
   const outputs = buildOutputs({
@@ -168,7 +169,7 @@ async function buildRuntimeInputFiles(inputFiles, onDisk) {
   for (const inputFile of inputFiles) {
     const localPath = inputFile.localPath ?? inputFile.path;
     if (onDisk) {
-      files.push({ name: inputFile.name, localPath, size: inputFile.size ?? (await fs.stat(localPath)).size,
+      files.push({ name: inputFile.name, localPath, approval: inputFile.approval, size: inputFile.size ?? (await fs.stat(localPath)).size,
         sourcePath: inputFile.path, type: "application/octet-stream" });
       continue;
     }
@@ -189,10 +190,11 @@ async function buildRuntimeInputFiles(inputFiles, onDisk) {
 
 function resolveAttachments(attachments) {
   const usedNames = new Set();
-  return attachments.map(({ name, localPath, size_bytes, tool_path }, index) => ({
+  return attachments.map(({ name, localPath, size_bytes, tool_path, approval }, index) => ({
     name: uniqueInputFileName(name, usedNames, index + 1),
     path: tool_path,
     localPath,
+    approval,
     size: size_bytes,
   }));
 }
@@ -287,7 +289,7 @@ function toPlainText(value) {
   }
 }
 
-async function exposeRuntimeFiles(files) {
+async function exposeRuntimeFiles(files, publishDownload) {
   const savedFiles = [];
   if (!Array.isArray(files) || files.length === 0) {
     return savedFiles;
@@ -311,7 +313,7 @@ async function exposeRuntimeFiles(files) {
       if (!bytes) {
         continue;
       }
-      const download = await createDownloadUrl({
+      const download = await publishDownload({
         name,
         bytes,
         type: file?.type || file?.blob?.type || "application/octet-stream",
