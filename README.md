@@ -394,21 +394,6 @@ desktop sandbox. Add `-- --browser` to test the browser sandbox from the same
 tarball. The release workflow runs the desktop test on Windows, macOS and Linux
 before publishing.
 
-A successful publish of a new npm version queues **Publish MCP Registry** for
-that commit. The `mcp-registry` environment in GitHub repository settings holds
-the job for 60 minutes before assigning a runner. The job then checks npm once
-and publishes the listing if the version is visible. If npm needs more time,
-rerun the job or start **Publish MCP Registry** manually from `main`.
-
-Run `npm run benchmark:ifcopenshell -- --session` to check the desktop workflow
-with Codex and `gpt-5.6-luna`. It requires a signed-in Codex CLI and Chromium
-from `npx playwright install chromium`. The benchmark sends four ordinary IFC
-requests in one native Codex chat connected to the built server. Codex performs
-file handoff in its terminal and chooses whether to reuse or start a session.
-The report at `.ifc-mcp/ifcopenshell-session-benchmark.json` records those
-choices and measures Python MCP call time separately from prompt-to-answer
-time. Use `--model` or `--effort` after `--session` to override the defaults.
-
 To compare resource use with another checkout, install its npm dependencies and
 run `npm run benchmark:ifcopenshell -- --memory <checkout> [model.ifc ...]`.
 The benchmark measures average and peak resident memory and CPU use across the
