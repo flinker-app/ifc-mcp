@@ -63,7 +63,8 @@ assert await js_eval(${JSON.stringify(`new Promise(resolve => {
       const host = createIfcMcpHost({ files: new Map([["approved", { name: attachment.name, source: attachment }]]), timeoutMs: 210_000 });
       window.testHost = host;
       const result = await host.handleToolCall({ name: "run-python", arguments: { code, files: ["approved"] } });
-      const report = host.getGeneratedFiles().find(file => file.name === "report.csv");
+      window.testSessionId = result.structuredContent.session_id;
+      const report = host.getGeneratedFiles(window.testSessionId).find(file => file.name === "report.csv");
       window.testFrame = document.querySelector("iframe");
       return { result, report: report ? await (await fetch(report.url)).text() : null,
         original: await attachment.text(), sandboxes: [...document.querySelectorAll("iframe")].map(frame => frame.getAttribute("sandbox")) };
@@ -90,7 +91,8 @@ print('same session')
 `;
       const results = [];
       for (let i = 0; i < 2; i++) {
-        results.push(await window.testHost.handleToolCall({ name: "run-python", arguments: { files: [], code } }));
+        results.push(await window.testHost.handleToolCall({ name: "run-python",
+          arguments: { files: [], code, session_id: window.testSessionId } }));
       }
       return { results, sameFrame: window.testFrame === document.querySelector("iframe"),
         frames: document.querySelectorAll("iframe").length };
@@ -98,6 +100,7 @@ print('same session')
     for (const result of repeats.results) {
       expect(result.isError, JSON.stringify(result.content)).toBe(false);
       expect(result.structuredContent.stdout).toBe("same session\n");
+      expect(result.structuredContent.session_id).toBe(first.result.structuredContent.session_id);
     }
     expect(repeats.sameFrame).toBe(true);
     expect(repeats.frames).toBe(1);
@@ -113,23 +116,28 @@ assert not Path('/tmp/ifc-mcp-test-marker').exists()
 print('new session')
 `;
     const other = await page.evaluate(async code => {
-      const { createIfcMcpHost } = await import("/browser.js");
-      const host = createIfcMcpHost({ files: new Map() });
+      const host = window.testHost;
       const result = await host.handleToolCall({ name: "run-python", arguments: { files: [], code } });
+      const { session_id } = result.structuredContent;
       const frames = document.querySelectorAll("iframe").length;
-      host.resetPythonSession();
-      return { result, frames, originalFrameIntact: window.testFrame.isConnected };
+      const files = host.getGeneratedFiles(session_id);
+      await host.closeSession(session_id);
+      const closed = await host.handleToolCall({ name: "run-python", arguments: { files: [], code, session_id } });
+      return { result, files, closed, frames, originalFrameIntact: window.testFrame.isConnected };
     }, cleanSession);
     expect(other.result.isError, JSON.stringify(other.result.content)).toBe(false);
     expect(other.result.structuredContent.stdout).toBe("new session\n");
+    expect(other.result.structuredContent.session_id).not.toBe(first.result.structuredContent.session_id);
+    expect(other.files).toEqual([]);
+    expect(other.closed.content[0].text).toContain("Unknown or expired");
     expect(other.frames).toBe(2);
     expect(other.originalFrameIntact).toBe(true);
     await expect(page.locator("iframe")).toHaveCount(1);
 
-    await page.evaluate(() => window.testHost.resetPythonSession());
+    await page.evaluate(() => window.testHost.resetPythonSession(window.testSessionId));
     await expect(page.locator("iframe")).toHaveCount(0);
     const reset = await page.evaluate(code =>
-      window.testHost.handleToolCall({ name: "run-python", arguments: { files: [], code } }), cleanSession);
+      window.testHost.handleToolCall({ name: "run-python", arguments: { files: [], code, session_id: window.testSessionId } }), cleanSession);
     expect(reset.isError, JSON.stringify(reset.content)).toBe(false);
     expect(reset.structuredContent.stdout).toBe("new session\n");
 
@@ -137,7 +145,7 @@ print('new session')
     await page.evaluate(() => {
       const controller = new AbortController();
       window.cancelPython = () => controller.abort(new Error("Cancelled by test"));
-      window.pendingPython = window.testHost.handleToolCall({ name: "run-python", arguments: { files: [], code: `
+      window.pendingPython = window.testHost.handleToolCall({ name: "run-python", arguments: { files: [], session_id: window.testSessionId, code: `
 from js import console
 console.info('IFC MCP cancellation test running')
 while True:
@@ -154,7 +162,7 @@ while True:
     await expect(page.locator("iframe")).toHaveCount(0);
 
     const restarted = await page.evaluate(code =>
-      window.testHost.handleToolCall({ name: "run-python", arguments: { files: [], code } }), cleanSession);
+      window.testHost.handleToolCall({ name: "run-python", arguments: { files: [], code, session_id: window.testSessionId } }), cleanSession);
     expect(restarted.isError, JSON.stringify(restarted.content)).toBe(false);
     expect(restarted.structuredContent.stdout).toBe("new session\n");
     await expect(page.locator("iframe")).toHaveCount(1);

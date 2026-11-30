@@ -6,7 +6,7 @@ import { createDesktopSessions } from "./desktop-sessions.js";
 import { createIfcMcpHostHandlers } from "./host-handlers.js";
 import { createIfcMcpToolHost } from "./tool-host.js";
 import { configureDesktopViewer } from "./desktop-viewer.js";
-import { IFC_MCP_TOOL_DEFINITIONS, publicToolDefinition, withDesktopSession } from "./tool-definitions.js";
+import { IFC_MCP_TOOL_DEFINITIONS, publicToolDefinition, withoutIfcSession } from "./tool-definitions.js";
 
 const { name, version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
@@ -31,7 +31,7 @@ function buildServer({
   const toolHost = createIfcMcpToolHost({
     defaultHandlers: sessions.handlers,
     handlers: hostHandlers,
-    tools: IFC_MCP_TOOL_DEFINITIONS.map(tool => hostHandlers[tool.name] ? tool : withDesktopSession(tool)),
+    tools: IFC_MCP_TOOL_DEFINITIONS.map(tool => hostHandlers[tool.name] ? withoutIfcSession(tool) : tool),
     context,
     onCall,
     timeoutMs,

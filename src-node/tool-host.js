@@ -2,12 +2,12 @@ import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { toolResult, toolError } from "./tool-results.js";
 import { abortable } from "./operations.js";
-import { IFC_MCP_TOOL_DEFINITIONS } from "./tool-definitions.js";
+import { IFC_MCP_TOOL_DEFINITIONS, withoutIfcSession } from "./tool-definitions.js";
 
 export function createIfcMcpToolHost({
   handlers = {},
   defaultHandlers = {},
-  tools = IFC_MCP_TOOL_DEFINITIONS,
+  tools = IFC_MCP_TOOL_DEFINITIONS.map(withoutIfcSession),
   context = {},
   onCall = null,
   timeoutMs = 600_000,

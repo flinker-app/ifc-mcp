@@ -154,7 +154,7 @@ import ifcopenshell
 model = ifcopenshell.open(${JSON.stringify(file.name)})
 __assistant_result__ = {"entities": sum(1 for _ in model), "walls": len(model.by_type("IfcWall"))}
 `;
-      let host;
+      let host, session_id;
       const calls = [];
       for (let index = 0; index <= repeats; index++) {
         const start = performance.now();
@@ -162,9 +162,11 @@ __assistant_result__ = {"entities": sum(1 for _ in model), "walls": len(model.by
           const { createIfcMcpHost } = await import("/browser.js");
           host = createIfcMcpHost({ files: new Map([["model", { name: file.name, source: file }]]) });
         }
-        const output = await host.handleToolCall({ name: "run-python", arguments: { code, files: ["model"] } });
+        const output = await host.handleToolCall({ name: "run-python",
+          arguments: { code, files: ["model"], ...(session_id ? { session_id } : {}) } });
         const elapsed_ms = performance.now() - start;
         if (output.isError) throw new Error(`Call ${index + 1} for ${file.name} failed: ${JSON.stringify(output.content)}`);
+        session_id ??= output.structuredContent?.session_id;
         calls.push({ elapsed_ms, result: output.structuredContent?.result });
       }
       return calls;
@@ -194,12 +196,14 @@ async function measureQuestions(browser, origin, model, label, { model: modelNam
         return { tools: window.benchmarkHost.tools.filter(tool => tool.name === "run-python"), filename: file.name };
       });
       const measurements = [];
-      let calls;
+      let calls, sessionId;
       const agent = await startCodexBenchmark({ directory, model: modelName, effort, tools, signal: AbortSignal.timeout(600_000),
         async callTool(name, args) {
           const start = performance.now();
           const output = await page.evaluate(toolCall => window.benchmarkHost.handleToolCall(toolCall), { name, arguments: args });
-          calls.push({ name, elapsed_ms: performance.now() - start, is_error: output.isError === true });
+          calls.push({ name, elapsed_ms: performance.now() - start, is_error: output.isError === true,
+            same_session: args?.session_id === sessionId });
+          sessionId ??= output.structuredContent?.session_id;
           return output;
         },
       });
@@ -210,13 +214,14 @@ async function measureQuestions(browser, origin, model, label, { model: modelNam
           const answer = await agent.ask(JSON.stringify({ message: question, browser_local_files: [filename],
             viewer_loaded_files: [filename], viewer_location: "current browser" }));
           assert.ok(calls.some(call => call.name === "run-python" && !call.is_error), `No successful browser Python call for ${id}`);
+          assert.ok(calls.every(call => call.same_session), `The browser agent lost its session ID on ${id}`);
           if (id === "window-count") {
             assert.match(answer.answer, /\b(?:2|two)\b/i);
           } else {
-            const csv = await page.evaluate(async () => {
-              const file = window.benchmarkHost.getGeneratedFiles().find(file => /\.csv$/i.test(file.name));
+            const csv = await page.evaluate(async id => {
+              const file = window.benchmarkHost.getGeneratedFiles(id).find(file => /\.csv$/i.test(file.name));
               return file ? (await fetch(file.url)).text() : null;
-            });
+            }, sessionId);
             assert.ok(csv?.includes("3lQHBUIlv7RBx0sJZdXaqc") && csv.includes("IfcWall0") && csv.includes("EI60"),
               "Expected the wall schedule CSV to contain the fixture wall and its fire rating");
             assert.match(answer.answer, /\b(?:1|one|single)\b/i);

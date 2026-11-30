@@ -50,7 +50,7 @@ test("MCP run-python schema uses plural files and explains file inputs", async (
     for (const tool of tools.tools) {
       assert.equal(tool.inputSchema.properties.session_id.type, "string");
       assert.ok(!(tool.inputSchema.required ?? []).includes("session_id"));
-      assert.match(tool.description, /Pass it automatically/);
+      assert.match(tool.inputSchema.properties.session_id.description, /every follow-up/);
     }
     assert.match(runPython.description, /Pyodide 0\.28\.3/);
     assert.match(runPython.description, /ifcopenshell/);

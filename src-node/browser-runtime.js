@@ -13,8 +13,8 @@ function createRequestId() {
   return `ifc-mcp-${Date.now().toString(36)}-${(++requestSequence).toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
-// Files and generated downloads belong to this browser host, never an HTTP server.
-export function createIfcMcpBrowserRuntime({ files, viewer, loadPython }) {
+// Generated downloads belong to this browser session.
+export function createIfcMcpBrowserRuntime({ id, files, viewer, loadPython }) {
   const defaultPython = loadPython ? null : createBrowserPythonRuntime();
   const generated = new Map();
   let running = false;
@@ -43,7 +43,7 @@ export function createIfcMcpBrowserRuntime({ files, viewer, loadPython }) {
     let output;
     try {
       const inputs = references.map(resolveSource);
-      const sdk = loadPython ? await loadPython() : defaultPython;
+      const sdk = loadPython ? await loadPython(id) : defaultPython;
       const attachments = sdk.acceptsFileBlobs
         ? inputs.map(({ name, source }) => ({ name, blob: source instanceof Blob ? source : new Blob([source]) }))
         : await Promise.all(inputs.map(async ({ name, source }) => ({ name, buffer: (await readBytes(source)).buffer })));
@@ -86,7 +86,7 @@ export function createIfcMcpBrowserRuntime({ files, viewer, loadPython }) {
   }
 
   return {
-    resetPythonSession: defaultPython?.reset,
+    resetPython: defaultPython?.reset,
     handlers: createIfcMcpToolHandlers({
       "run-python": runPython,
       "open-ifc-viewer": viewer && (async request => {
