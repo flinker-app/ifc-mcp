@@ -1,0 +1,59 @@
+name: Publish MCP Registry
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-mcp-registry-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    environment: mcp-registry
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check registry readiness
+        id: registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/sync-server-metadata.mjs --check
+
+          server_path="$(node -p '[require("./server.json").name, require("./server.json").version].map(encodeURIComponent).join("/versions/")')"
+          package_path="$(node -p '[require("./package.json").name, require("./package.json").version].map(encodeURIComponent).join("/")')"
+
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --connect-timeout 5 --max-time 15 "https://registry.modelcontextprotocol.io/v0.1/servers/$server_path")
+          case "$status" in
+            200) echo "MCP Registry already has $server_path."; exit 0 ;;
+            404) ;;
+            *) echo "::error::MCP Registry returned HTTP $status for $server_path"; exit 1 ;;
+          esac
+
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --connect-timeout 5 --max-time 15 "https://registry.npmjs.org/$package_path")
+          case "$status" in
+            200) echo 'should_publish=true' >> "$GITHUB_OUTPUT" ;;
+            404) echo "::warning::npm does not have $package_path yet. Rerun this job or run Publish MCP Registry manually when the version is visible." ;;
+            *) echo "::error::npm returned HTTP $status for $package_path"; exit 1 ;;
+          esac
+
+      - name: Publish to MCP Registry
+        if: steps.registry.outputs.should_publish == 'true'
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location --connect-timeout 5 --max-time 60 \
+            https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz \
+            | tar xz mcp-publisher
+          ./mcp-publisher validate
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

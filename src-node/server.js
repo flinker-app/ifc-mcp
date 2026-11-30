@@ -2,17 +2,19 @@ import { readFileSync } from "node:fs";
 import { Server } from "@modelcontextprotocol/server";
 import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 
-import { createDefaultIfcMcpToolHandlers } from "./default-handlers.js";
+import { createDesktopSessions } from "./desktop-sessions.js";
 import { createIfcMcpHostHandlers } from "./host-handlers.js";
 import { createIfcMcpToolHost } from "./tool-host.js";
 import { configureDesktopViewer } from "./desktop-viewer.js";
-import { publicToolDefinition } from "./tool-definitions.js";
-import { closePythonRuntime } from "./python-local.js";
-import { stopViewerServer } from "./viewer.js";
+import { IFC_MCP_TOOL_DEFINITIONS, publicToolDefinition, withoutIfcSession } from "./tool-definitions.js";
 
 const { name, version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-export function createServer({
+export function createServer(options) {
+  return buildServer(options).server;
+}
+
+function buildServer({
   desktopViewer = null,
   viewer = null,
   python = null,
@@ -24,13 +26,12 @@ export function createServer({
 } = {}) {
   configureDesktopViewer(desktopViewer);
 
-  const defaultHandlers = createDefaultIfcMcpToolHandlers(fileHandoffEntry);
+  const sessions = createDesktopSessions({ fileHandoffEntry, useDesktopViewer: Boolean(desktopViewer) });
   const hostHandlers = createIfcMcpHostHandlers({ viewer, python });
   const toolHost = createIfcMcpToolHost({
-    defaultHandlers: {
-      ...defaultHandlers,
-      ...hostHandlers,
-    },
+    defaultHandlers: sessions.handlers,
+    handlers: hostHandlers,
+    tools: IFC_MCP_TOOL_DEFINITIONS.map(tool => hostHandlers[tool.name] ? withoutIfcSession(tool) : tool),
     context,
     onCall,
     timeoutMs,
@@ -38,25 +39,34 @@ export function createServer({
   });
 
   const server = new Server({ name, version }, { capabilities: { tools: {} } });
+  server.onclose = () => { void sessions.close(); };
   server.setRequestHandler("tools/list", () => ({ tools: toolHost.tools.map(publicToolDefinition) }));
   server.setRequestHandler("tools/call", ({ params }, { mcpReq }) =>
     toolHost.callTool(params.name, params.arguments, { signal: mcpReq.signal }));
 
-  return server;
+  return { server, closeSessions: sessions.close };
 }
 
 export async function main(options = {}) {
   const reportError = error => console.error(error);
   const transport = new StdioServerTransport();
-  const handle = serveStdio(() => createServer(options), { transport, onerror: reportError });
+  const serverCleanups = [];
+  const handle = serveStdio(() => {
+    const { server, closeSessions } = buildServer(options);
+    serverCleanups.push(closeSessions);
+    return server;
+  }, { transport, onerror: reportError });
   let shutdown;
   const close = () => {
     if (!shutdown) {
       shutdown = (async () => {
         process.off("SIGINT", onShutdown);
         process.off("SIGTERM", onShutdown);
-        closePythonRuntime();
-        await Promise.all([handle.close(), stopViewerServer()]);
+        try {
+          await handle.close();
+        } finally {
+          await Promise.all(serverCleanups.map(cleanup => cleanup()));
+        }
       })();
     }
     return shutdown;

@@ -1,4 +1,4 @@
-name: Publish package and MCP registry
+name: Publish npm package
 
 on:
   pull_request:
@@ -70,6 +70,8 @@ jobs:
     if: github.event_name == 'push'
     needs: verify-sandbox
     runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.npm_publish.outcome == 'success' }}
 
     steps:
       - name: Checkout
@@ -83,7 +85,7 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
-      - name: Check publish status
+      - name: Check npm publish status
         id: version
         shell: bash
         run: |
@@ -91,58 +93,17 @@ jobs:
 
           node scripts/sync-server-metadata.mjs --check
 
-          package_name="$(node -p "require('./package.json').name")"
-          package_version="$(node -p "require('./package.json').version")"
-          server_name="$(node -p "require('./server.json').name")"
-          server_version="$(node -p "require('./server.json').version")"
-          encoded_server_name="$(node -p "encodeURIComponent(require('./server.json').name)")"
-
-          npm_already_published=false
-          if npm view "${package_name}@${package_version}" version >/dev/null 2>&1; then
-            npm_already_published=true
-          fi
-
-          mcp_already_published=false
-          if curl -fsS -o /dev/null "https://registry.modelcontextprotocol.io/v0.1/servers/${encoded_server_name}/versions/${server_version}"; then
-            mcp_already_published=true
-          fi
-
-          should_publish_npm=false
-          if [ "$npm_already_published" = false ]; then
-            should_publish_npm=true
-          fi
-
-          should_publish_mcp=false
-          if [ "$mcp_already_published" = false ]; then
-            should_publish_mcp=true
-          fi
-
-          should_publish_any=false
-          if [ "$should_publish_npm" = true ] || [ "$should_publish_mcp" = true ]; then
-            should_publish_any=true
-          fi
-
-          {
-            echo "package_name=$package_name"
-            echo "package_version=$package_version"
-            echo "server_name=$server_name"
-            echo "server_version=$server_version"
-            echo "npm_already_published=$npm_already_published"
-            echo "mcp_already_published=$mcp_already_published"
-            echo "should_publish_npm=$should_publish_npm"
-            echo "should_publish_mcp=$should_publish_mcp"
-            echo "should_publish_any=$should_publish_any"
-          } >> "$GITHUB_OUTPUT"
-
-          echo "Package: ${package_name}@${package_version}"
-          echo "MCP server: ${server_name}@${server_version}"
-          echo "npm already published: ${npm_already_published}"
-          echo "MCP Registry already published: ${mcp_already_published}"
-          echo "Should publish npm: ${should_publish_npm}"
-          echo "Should publish MCP Registry: ${should_publish_mcp}"
+          package_path="$(node -p '[require("./package.json").name, require("./package.json").version].map(encodeURIComponent).join("/")')"
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --connect-timeout 5 --max-time 15 "https://registry.npmjs.org/$package_path")
+          case "$status" in
+            200) echo "npm already has $package_path." ;;
+            404) echo 'should_publish_npm=true' >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::npm returned HTTP $status for $package_path"; exit 1 ;;
+          esac
 
       - name: Install dependencies
-        if: steps.version.outputs.should_publish_any == 'true'
+        if: steps.version.outputs.should_publish_npm == 'true'
         run: npm ci
 
       - uses: actions/download-artifact@v4
@@ -167,43 +128,13 @@ jobs:
         run: npm --version
 
       - name: Publish to npm
+        id: npm_publish
         if: steps.version.outputs.should_publish_npm == 'true'
         run: npm publish --access public
         env:
           IFC_MCP_SANDBOX_ARTIFACTS: ${{ runner.temp }}/ifc-mcp-sandbox
 
-      - name: Verify npm package is available
-        if: steps.version.outputs.should_publish_mcp == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          package="${{ steps.version.outputs.package_name }}@${{ steps.version.outputs.package_version }}"
-          # Allow roughly 10 minutes for npm registry propagation.
-          for attempt in {1..60}; do
-            if npm view "$package" version >/dev/null 2>&1; then
-              echo "$package is available on npm."
-              exit 0
-            fi
-            echo "Waiting for $package to become available on npm..."
-            sleep 10
-          done
-          echo "$package is not available on npm after waiting."
-          exit 1
-
-      - name: Install mcp-publisher
-        if: steps.version.outputs.should_publish_mcp == 'true'
-        run: |
-          curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
-          chmod +x ./mcp-publisher
-
-      - name: Validate MCP registry metadata
-        if: steps.version.outputs.should_publish_mcp == 'true'
-        run: ./mcp-publisher validate
-
-      - name: Authenticate to MCP Registry
-        if: steps.version.outputs.should_publish_mcp == 'true'
-        run: ./mcp-publisher login github-oidc
-
-      - name: Publish to MCP Registry
-        if: steps.version.outputs.should_publish_mcp == 'true'
-        run: ./mcp-publisher publish
+  publish-mcp-registry:
+    needs: publish
+    if: needs.publish.outputs.published == 'true'
+    uses: ./.github/workflows/publish-mcp-registry.yml

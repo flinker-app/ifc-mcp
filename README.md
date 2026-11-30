@@ -28,20 +28,26 @@ download link. If you ask to view a model, IFC MCP opens a local viewer link.
 If your AI client does not open that link automatically, open it in your
 browser.
 
-The browser viewer and generated downloads share one localhost HTTP server per
-IFC MCP process. It tries port `8765` and automatically selects a free port if
-that port is occupied. Open the complete viewer URL returned by the tool.
-The token after `#` authorizes access to models and view state and stays valid
-until IFC MCP stops. Clearing the viewer keeps that server running. Disconnecting
-or stopping IFC MCP closes the server and expires its temporary download links.
+The desktop MCP tools open an IFC session on the first call and return a
+`session_id`. Clients must pass that ID on follow-up calls,
+including file handoff retries and viewer actions. A call without an ID starts
+a clean session. Each session has its own approved files, viewer state,
+downloads, and Pyodide worker, including when chats share an MCP connection.
+
+Each viewer has a stable localhost URL within its IFC session. Open the complete
+URL, including the token after `#`. A session expires after an hour without
+an IFC tool call.
+If 16 sessions are open, a new session replaces the least recently used idle one.
+Disconnecting IFC MCP closes its sessions and expires their download links.
 
 Large IFC files can take more than a minute to process. Cancelling a request
 terminates its local Python worker. The next call starts a fresh runtime.
 
 The package includes Pyodide 0.28.3, the checksum-verified IfcOpenShell wheel,
-and the other Python packages needed for offline execution. `run-python` starts
-a fresh sandbox for each call. The desktop CLI uses the platform sandbox, and
-the browser entry runs Python in a sandboxed iframe with its own worker.
+and the Python packages needed for offline execution. Pyodide stays warm across
+file changes within an IFC session. Five minutes without an IFC tool call or
+revoking a used file approval clears the worker. The next Python call starts a
+fresh runtime.
 
 IFC MCP accepts IFC and IFCZIP files.
 
@@ -334,16 +340,26 @@ const result = await host.handleToolCall({
   name: "show-ifc-file",
   input: { file_path: file.name },
 });
+const { session_id } = result.structuredContent;
 ```
 
 File callbacks receive a filename and `Uint8Array` bytes. The BCF callback
 must return an MCP tool result describing whether the viewpoint was applied.
-Use `host.tools` for the tool definitions and `host.getGeneratedFiles()` for
-generated downloads. Call `host.clearFiles()` when those downloads are no longer needed.
+Use `host.tools` for the tool definitions. Omit `session_id` on the first call
+of each chat and pass the returned ID on follow-ups. Use
+`host.getGeneratedFiles(session_id)` for that session's downloads.
+
+A file map passed to `createIfcMcpHost()` is shared with its sessions. Pass
+`files(session_id)` to provide a separate map per chat. Viewer callbacks
+receive `request.session_id` so your app can route them to the right viewer.
 
 When serving the built browser entry, serve `python-worker-browser.js` and the
 `python/` directory beside it. The sandbox loads these assets before executing
 Python. The browser host must allow a sandboxed iframe and a blob worker.
+
+Call `host.closeSession(session_id)` when a chat ends to release its worker
+and downloads. Call `host.resetPythonSession(session_id)` to clear Python
+state when file access is revoked.
 
 </details>
 
@@ -396,24 +412,16 @@ to `.ifc-mcp/ifcopenshell-memory-benchmark.json`.
 
 ## Security
 
-IFC MCP keeps the IFC work on your own machine. It reads your IFC files locally,
-runs the IFC analysis locally, and opens a local viewer. It does not publish the
-viewer to the public internet.
-
-Python receives copies of the files provided for the run and writes its outputs
-in a temporary workspace. The sandbox blocks network requests, reads of other
-user file contents, and changes to host files. On Linux, the kernel can still
-expose basic file metadata such as whether a named path exists. Generated
-reports, BCF files, and IFC files are returned as temporary local downloads.
-Choose where to save them.
-
-The desktop handoff streams inputs into private temporary storage on the same
-machine. The client needs permission to read the source file and connect to IFC
-MCP on localhost. IFC MCP removes automatic handoffs after each run and expires
-unused handoffs after five minutes. Files selected in the picker stay available
-for the session or until you remove them.
-Python reads only the parts it requests. The browser worker reads slices of the
-selected file directly. IfcOpenShell can still use substantial memory to parse a
-large model or build its geometry.
-
-The desktop viewer tools accept local model and BCF paths for viewing.
+- **Your model stays local.** IFC MCP processes IFC files on your device and
+  runs the viewer locally. Your AI client receives tool results and temporary links to
+  generated files. Save any downloads you want to keep.
+- **Python works in a sandbox.** It receives the files you attach and writes
+  to a temporary workspace. The sandbox blocks network access, changes to your
+  original files, and reads of unrelated file contents. On Linux it can still
+  see some basic file information, such as whether a named file exists.
+- **Access is temporary.** Python can retain data between calls in the same
+  session. After five minutes without an IFC tool call, the worker shuts down.
+  The session expires after an hour. On desktop, a file approved in the terminal
+  is available for one call. An unused approval expires after five minutes.
+  Files selected in the picker stay available until you remove them or the
+  session ends. Removing a file that Python has used clears its worker.

@@ -93,8 +93,8 @@ async function assertToolError(action, pattern) {
   assert.match(toolResultText(result), pattern);
 }
 
-test("browser runtime creates distinct request IDs across hosts without requiring WebCrypto", async t => {
-  for (const [name, crypto] of [["without WebCrypto", undefined], ["without randomUUID", {}], ["with WebCrypto", webcrypto]]) {
+test("browser runtime creates distinct request IDs across hosts even without randomUUID", async t => {
+  for (const [name, crypto] of [["without randomUUID", { getRandomValues: webcrypto.getRandomValues.bind(webcrypto) }], ["with randomUUID", webcrypto]]) {
     await t.test(name, async t => {
       const original = Object.getOwnPropertyDescriptor(globalThis, "crypto");
       Object.defineProperty(globalThis, "crypto", { configurable: true, value: crypto });
@@ -127,19 +127,23 @@ test("browser runtime creates distinct request IDs across hosts without requirin
 test("managed viewer callbacks use MCP names and receive resolved browser files", async () => {
   const calls = [];
   const viewer = {
-    "open-ifc-viewer": async () => { calls.push("open"); },
-    "show-ifc-file": async (name, bytes) => { calls.push([name, [...bytes]]); },
-    "clear-ifc-viewer": async () => { calls.push("clear"); },
+    "open-ifc-viewer": async ({ session_id }) => { calls.push([session_id, "open"]); },
+    "show-ifc-file": async (name, bytes, { session_id }) => { calls.push([session_id, name, [...bytes]]); },
+    "clear-ifc-viewer": async ({ session_id }) => { calls.push([session_id, "clear"]); },
   };
   const host = createIfcMcpHost({ viewer, files: new Map([
     ["browser://model.ifc", { name: "model.ifc", source: new Blob([new Uint8Array([1, 2])]) }],
   ]) });
-  assert.ok(Object.keys(viewer).every(name => host.tools.some(tool => tool.name === name)));
-  assert.equal((await call(host, "open-ifc-viewer")).structuredContent.viewer_open, true);
-  assert.deepEqual(await call(host, "show-ifc-file", { file_path: "browser://model.ifc" }),
-    toolResult({ loaded_ifc_file: true, active_model_path: "browser://model.ifc" }));
-  assert.deepEqual(await call(host, "clear-ifc-viewer"), toolResult({ cleared_viewer: true }));
-  assert.deepEqual(calls, ["open", ["model.ifc", [1, 2]], "clear"]);
+  assert.ok(Object.keys(viewer).every(name => host.tools.some(tool =>
+    tool.name === name && tool.inputSchema.properties.session_id?.type === "string")));
+  const opened = await call(host, "open-ifc-viewer");
+  const { session_id } = opened.structuredContent;
+  assert.ok(session_id);
+  assert.equal(opened.structuredContent.viewer_open, true);
+  assert.deepEqual(await call(host, "show-ifc-file", { file_path: "browser://model.ifc", session_id }),
+    toolResult({ loaded_ifc_file: true, active_model_path: "browser://model.ifc", session_id }));
+  assert.deepEqual(await call(host, "clear-ifc-viewer", { session_id }), toolResult({ cleared_viewer: true, session_id }));
+  assert.deepEqual(calls, [[session_id, "open"], [session_id, "model.ifc", [1, 2]], [session_id, "clear"]]);
 });
 
 test("managed viewer callbacks preserve MCP error results for every viewer tool", async () => {
@@ -149,7 +153,10 @@ test("managed viewer callbacks preserve MCP error results for every viewer tool"
   const host = createIfcMcpHost({ viewer, files: new Map([["local", { name: "local", bytes: new Uint8Array([1]) }]]) });
   for (const [name, input] of [["open-ifc-viewer", {}], ["show-ifc-file", { file_path: "local" }],
     ["clear-ifc-viewer", {}], ["set-bcf-view", { bcf_path: "local" }]]) {
-    assert.equal(await call(host, name, input), failure);
+    const result = await call(host, name, input);
+    assert.equal(result.isError, true);
+    assert.deepEqual(result.content[0], failure.content[0]);
+    assert.ok(result.structuredContent.session_id);
   }
 });
 
@@ -165,15 +172,16 @@ test("browser runtime transfers only requested file copies and reads the current
   }) });
   t.after(() => host.clearFiles());
   const result = await call(host, "run-python", { files: ["model.ifc"], code: "inspect" });
+  const { session_id } = result.structuredContent;
   assert.deepEqual([...new Uint8Array(received[0].attachments[0].buffer)], [1, 2]);
   assert.deepEqual([...bytes], [1, 2], "Worker transfer must not detach the original model");
   assert.equal(result.isError, false);
-  assert.deepEqual(result.structuredContent, { stdout: "done", stderr: "", result: { count: 2 }, saved_files: [], uploaded_files: [{ name: "model.ifc" }] });
+  assert.deepEqual(result.structuredContent, { stdout: "done", stderr: "", result: { count: 2 }, saved_files: [], uploaded_files: [{ name: "model.ifc" }], session_id });
   files.set("Büro.ifc", { name: "Büro.ifc", source: new Blob(["IFC"]) });
-  assert.deepEqual((await call(host, "open-ifc-viewer")).structuredContent.available_files, ["model.ifc", "Büro.ifc"]);
-  await call(host, "run-python", { files: ["Büro.ifc"], code: "inspect" });
+  assert.deepEqual((await call(host, "open-ifc-viewer", { session_id })).structuredContent.available_files, ["model.ifc", "Büro.ifc"]);
+  await call(host, "run-python", { files: ["Büro.ifc"], code: "inspect", session_id });
   assert.equal(new TextDecoder().decode(received[1].attachments[0].buffer), "IFC");
-  await call(host, "run-python", { files: [], code: "print(1)" });
+  await call(host, "run-python", { files: [], code: "print(1)", session_id });
   assert.deepEqual(received[2].attachments, [], "Previously used files must not be mounted implicitly");
 });
 
@@ -185,26 +193,53 @@ test("browser runtime reuses generated downloads by name, path and URL and relea
   }, loadPython: async () => ({ runPythonInWorker: async () => ({
     files: [{ path: "/home/pyodide/view.bcfzip", blob: new Blob([contents], { type: "application/zip" }) }],
   }) }) });
-  t.after(() => host.clearFiles());
   const generated = await call(host, "run-python", { files: [], code: "create" });
+  const { session_id } = generated.structuredContent;
+  t.after(() => host.closeSession(session_id));
   const url = generated.structuredContent.saved_files[0].url;
   assert.equal(await (await fetch(url)).text(), "first");
   for (const reference of ["view.bcfzip", "/home/pyodide/view.bcfzip", url]) {
-    assert.equal((await call(host, "set-bcf-view", { bcf_path: reference })).isError, false);
+    assert.equal((await call(host, "set-bcf-view", { bcf_path: reference, session_id })).isError, false);
   }
   assert.deepEqual(applied, Array(3).fill(["view.bcfzip", "first"]));
-  const other = createIfcMcpHost({ files: new Map(), viewer: { "set-bcf-view": async () => assert.fail("Wrong host") } });
-  await assertToolError(() => call(other, "set-bcf-view", { bcf_path: url }), /Browser-local file not found/);
+  const other = (await call(host, "open-ifc-viewer")).structuredContent.session_id;
+  assert.notEqual(other, session_id);
+  assert.throws(() => host.getGeneratedFiles(), /Pass session_id/);
+  assert.deepEqual(host.getGeneratedFiles(other), []);
+  await assertToolError(() => call(host, "set-bcf-view", { bcf_path: url, session_id: other }), /Browser-local file not found/);
   contents = "second";
-  await call(host, "run-python", { files: [url], code: "update" });
-  assert.equal(host.getGeneratedFiles().length, 1);
+  await call(host, "run-python", { files: [url], code: "update", session_id });
+  assert.equal(host.getGeneratedFiles(session_id).length, 1);
   await assert.rejects(() => fetch(url));
-  const replacement = host.getGeneratedFiles()[0].url;
+  const replacement = host.getGeneratedFiles(session_id)[0].url;
   assert.equal(await (await fetch(replacement)).text(), "second");
-  host.clearFiles();
-  assert.deepEqual(host.getGeneratedFiles(), []);
+  await host.closeSession(other);
+  assert.equal(await (await fetch(replacement)).text(), "second");
+  host.clearFiles(session_id);
+  assert.deepEqual(host.getGeneratedFiles(session_id), []);
   await assert.rejects(() => fetch(replacement));
-  await assertToolError(() => call(host, "set-bcf-view", { bcf_path: "view.bcfzip" }), /Browser-local file not found/);
+  await assertToolError(() => call(host, "set-bcf-view", { bcf_path: "view.bcfzip", session_id }), /Browser-local file not found/);
+  await assertToolError(() => call(host, "open-ifc-viewer", { session_id: other }), /Unknown or expired/);
+});
+
+test("one browser host can keep separate file catalogs for each IFC session", async () => {
+  const catalogs = new Map();
+  const host = createIfcMcpHost({
+    files(id) {
+      const catalog = new Map();
+      catalogs.set(id, catalog);
+      return catalog;
+    },
+    viewer: {},
+    loadPython: async () => ({ runPythonInWorker: async (_code, files) => ({ stdout: files[0].name }) }),
+  });
+  const first = (await call(host, "open-ifc-viewer")).structuredContent.session_id;
+  const second = (await call(host, "open-ifc-viewer")).structuredContent.session_id;
+  catalogs.get(first).set("model", { name: "first.ifc", bytes: new Uint8Array([1]) });
+  const input = { code: "inspect", files: ["model"] };
+  assert.equal((await call(host, "run-python", { ...input, session_id: first })).structuredContent.stdout, "first.ifc");
+  await assertToolError(() => call(host, "run-python", { ...input, session_id: second }), /Browser-local file not found/);
+  assert.deepEqual((await call(host, "open-ifc-viewer", { session_id: second })).structuredContent.available_files, []);
 });
 
 test("browser runtime rejects missing inputs before loading Python and never fetches file references", async t => {
@@ -234,7 +269,8 @@ test("browser runtime preserves BCF outcomes and errors without claiming unconfi
     report = { status, application, issues: [{ message: "detail" }] };
     const result = await call(host, "set-bcf-view", { bcf_path: "view.bcf" });
     assert.equal(result.isError, !ok);
-    assert.deepEqual(result, bcfToolResult(report));
+    assert.deepEqual(result.content[0], bcfToolResult(report).content[0]);
+    assert.deepEqual(JSON.parse(result.content[1].text), { session_id: result.structuredContent.session_id });
   }
   report = undefined;
   assert.equal((await call(host, "set-bcf-view", { bcf_path: "view.bcf" })).isError, true);
@@ -245,7 +281,7 @@ test("browser runtime preserves BCF outcomes and errors without claiming unconfi
 test("browser runtime prevents overlapping Python and recovers after worker and runtime failures", async () => {
   let execute;
   let loadError;
-  const host = createIfcMcpHost({ files: new Map(), loadPython: async () => {
+  const host = createIfcMcpHost({ files: new Map(), viewer: {}, loadPython: async () => {
     if (loadError) throw loadError;
     return { runPythonInWorker: (...args) => execute(...args) };
   } });
@@ -253,16 +289,17 @@ test("browser runtime prevents overlapping Python and recovers after worker and 
   let started;
   const ready = new Promise(resolve => { started = resolve; });
   execute = () => new Promise((_, fail) => { reject = fail; started(); });
-  const pending = call(host, "run-python", { files: [], code: "wait" });
+  const { session_id } = (await call(host, "open-ifc-viewer")).structuredContent;
+  const pending = call(host, "run-python", { files: [], code: "wait", session_id });
   await ready;
-  await assertToolError(() => call(host, "run-python", { files: [], code: "overlap" }), /still running/);
+  await assertToolError(() => call(host, "run-python", { files: [], code: "overlap", session_id }), /still running/);
   reject(new Error("worker failed"));
   await assertToolError(() => pending, /worker failed/);
   loadError = new Error("SDK unavailable");
-  await assertToolError(() => call(host, "run-python", { files: [], code: "retry" }), /SDK unavailable/);
+  await assertToolError(() => call(host, "run-python", { files: [], code: "retry", session_id }), /SDK unavailable/);
   loadError = null;
   execute = async () => ({ stdout: "recovered", result: { runtimeStatus: "error" } });
-  const result = await call(host, "run-python", { files: [], code: "retry" });
+  const result = await call(host, "run-python", { files: [], code: "retry", session_id });
   assert.equal(result.isError, true, "Python failure status must survive result formatting");
   assert.equal(result.structuredContent.stdout, "recovered");
 });

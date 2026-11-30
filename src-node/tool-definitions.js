@@ -5,6 +5,9 @@ const pythonCodeDescription =
   'Raw Python code. Open input files by name, e.g. ifcopenshell.open("model.ifc") or open("model.ifc", "rb").';
 const pythonFilesDescription =
   "Input files. Use [] if none are needed. For desktop paths, follow the returned file_handoff with your normal local terminal permissions and retry with the returned approved tool_path IDs. Use the browser host's file references in a browser. Use the provided filenames in Python.";
+const sessionId = z.string().min(1).optional().describe(
+  "Omit for a new IFC workflow. Pass the returned session_id on every follow-up tool call, including viewer actions and file handoff retries. Use only an ID issued in this conversation and keep it private. If it expires, omit it and reattach the inputs.",
+);
 
 export const IFC_MCP_TOOL_DEFINITIONS = [
   {
@@ -25,18 +28,19 @@ Runtime context: Pyodide uses
 the bundled Pyodide ${PYODIDE_VERSION} runtime and IfcOpenShell ${IFCOPENSHELL_BUILD.version} (${IFCOPENSHELL_BUILD.revision}).
 The package set includes micropip, ifcopenshell, numpy, pandas,
 matplotlib, shapely, bcf-client, ifcclash, plotly, and typing-extensions.
-Each call has a fresh namespace and only the attached input files.
+Each call runs in a fresh namespace and mounts the files listed in its inputs.
+The worker can retain data across calls in the same session. Terminal handoff IDs can be used once.
 Keep the opened model assigned to a variable while accessing its entities.
 Native IFC-to-SVG export is unavailable in this runtime.
 
 Return contract: this tool exposes stdout, stderr, saved_files, uploaded_files,
 and any explicit result variable or final expression. Generated files are returned as
-temporary localhost download URLs in saved_files. Do not assume files were
-written to the user's working directory.
+download URLs in saved_files. Do not assume files were written to the user's working directory.
 `.trim(),
     schema: z.strictObject({
       files: z.array(z.string()).describe(pythonFilesDescription),
       code: z.string().describe(pythonCodeDescription),
+      session_id: sessionId,
     }),
   },
   {
@@ -44,7 +48,7 @@ written to the user's working directory.
     title: "open IFC viewer",
     description:
       "Open the local IFC viewer if it is not already open. Returns its stable URL to open in a browser or webview. On desktop it also returns the Python file picker link and approved tool_path IDs. This does not load IFC files or change view state. Use the viewer tools, not browser automation, to interact with the model.",
-    schema: z.strictObject({}),
+    schema: z.strictObject({ session_id: sessionId }),
   },
   {
     name: "show-ifc-file",
@@ -53,8 +57,9 @@ written to the user's working directory.
       "Add an IFC model needed for the request to the open viewer and check the returned load status. Skip files already loaded. Pass a local IFC/IFCZIP path or a generated IFC download URL from run-python saved_files. Use this for IFC model display only. Returns the same stable viewer URL.",
     schema: z.strictObject({
       file_path: z.string().describe(
-        "Local IFC/IFCZIP file path, or a generated IFC localhost download URL from run Python saved_files, to load into the viewer.",
+        "Local IFC/IFCZIP path, browser-local file reference, or generated IFC download URL from run Python saved_files.",
       ),
+      session_id: sessionId,
     }),
   },
   {
@@ -62,7 +67,7 @@ written to the user's working directory.
     title: "clear IFC viewer",
     description:
       "Clear the open IFC viewer by removing all loaded IFC files and BCF viewpoint state. Respect requests to keep the viewer as it is. The viewer URL and browser tab stay open. Use show-ifc-file after this to load a fresh IFC model.",
-    schema: z.strictObject({}),
+    schema: z.strictObject({ session_id: sessionId }),
   },
   {
     name: "set-bcf-view",
@@ -143,13 +148,18 @@ else:
 `.trim(),
     schema: z.strictObject({
       bcf_path: z.string().min(1).regex(/\S/, "BCF path must not be blank.").describe(
-        "Local BCF/BCFZIP file path, or a generated BCF download URL from run Python saved_files, to apply in the viewer.",
+        "Local BCF/BCFZIP path, browser-local file reference, or generated BCF download URL from run Python saved_files.",
       ),
+      session_id: sessionId,
     }),
   },
 ];
 
 export const IFC_MCP_TOOL_NAMES = IFC_MCP_TOOL_DEFINITIONS.map((tool) => tool.name);
+
+export function withoutIfcSession(tool) {
+  return { ...tool, schema: tool.schema.omit({ session_id: true }) };
+}
 
 export function getIfcMcpToolDefinition(name) {
   return IFC_MCP_TOOL_DEFINITIONS.find((tool) => tool.name === name) || null;

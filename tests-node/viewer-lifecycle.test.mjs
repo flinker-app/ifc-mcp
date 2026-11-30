@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { createInterface } from "node:readline";
 import http from "node:http";
 import test from "node:test";
 import { httpFetch, viewerFetch, viewerHeaders } from "./fixtures/viewer-http.mjs";
@@ -196,21 +197,33 @@ for (const method of ["stdin EOF", "handle close", "SIGTERM", "SIGINT"]) {
   test(`MCP ${method} closes the HTTP server even when the host process stays alive`, { timeout: 15_000 }, async t => {
     const script = `
       import { main } from './src-node/server.js';
-      import { openViewer } from './src-node/viewer.js';
       const handle = await main();
-      const viewer = await openViewer();
       setInterval(() => {}, 1000);
       process.on('message', async method => {
         if (method === 'handle close') await handle.close();
         if (method === 'SIGTERM' || method === 'SIGINT') process.emit(method);
       });
-      process.send(viewer.structuredContent.url);
     `;
     const child = spawn(process.execPath, ["--input-type=module", "--eval", script], {
       cwd: new URL("../", import.meta.url), stdio: ["pipe", "pipe", "pipe", "ipc"], windowsHide: true,
     });
     t.after(() => { child.kill(); });
-    const [url] = await once(child, "message");
+    const lines = createInterface({ input: child.stdout });
+    t.after(() => lines.close());
+    async function request(id, method, params) {
+      const response = once(lines, "line");
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      const [line] = await response;
+      const { result, error } = JSON.parse(line);
+      assert.ok(result, JSON.stringify(error));
+      return result;
+    }
+    await request(1, "initialize", {
+      protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "viewer-lifecycle", version: "1" },
+    });
+    child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+    const opened = await request(2, "tools/call", { name: "open-ifc-viewer" });
+    const { url } = opened.structuredContent;
     assert.equal((await httpFetch(new URL("/health", url))).status, 200);
     if (method === "stdin EOF") child.stdin.end();
     else child.send(method);

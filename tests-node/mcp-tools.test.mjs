@@ -47,6 +47,11 @@ test("MCP run-python schema uses plural files and explains file inputs", async (
     assert.equal(tools.tools.some((tool) => tool.name === "load-ifc-file"), false);
     assert.equal(tools.tools.some((tool) => tool.name === "update-ifc-viewer"), false);
     assert.deepEqual(runPython.inputSchema.required, ["files", "code"]);
+    for (const tool of tools.tools) {
+      assert.equal(tool.inputSchema.properties.session_id.type, "string");
+      assert.ok(!(tool.inputSchema.required ?? []).includes("session_id"));
+      assert.match(tool.inputSchema.properties.session_id.description, /every follow-up/);
+    }
     assert.match(runPython.description, /Pyodide 0\.28\.3/);
     assert.match(runPython.description, /ifcopenshell/);
     assert.match(runPython.description, /Fix failures, retest/);
@@ -65,15 +70,15 @@ test("MCP run-python schema uses plural files and explains file inputs", async (
     assert.equal("file_path" in openViewer.inputSchema.properties, false);
     assert.equal("title" in openViewer.inputSchema.properties, false);
     assert.deepEqual(showFile.inputSchema.required, ["file_path"]);
-    assert.deepEqual(Object.keys(showFile.inputSchema.properties).sort(), ["file_path"]);
+    assert.deepEqual(Object.keys(showFile.inputSchema.properties).sort(), ["file_path", "session_id"]);
     assert.match(showFile.description, /download URL/i);
     assert.match(showFile.inputSchema.properties.file_path.description, /download URL/i);
     assert.equal("file_path" in setView.inputSchema.properties, false);
     assert.equal("title" in setView.inputSchema.properties, false);
     assert.deepEqual(setView.inputSchema.required, ["bcf_path"]);
-    assert.deepEqual(Object.keys(setView.inputSchema.properties).sort(), ["bcf_path"]);
+    assert.deepEqual(Object.keys(setView.inputSchema.properties).sort(), ["bcf_path", "session_id"]);
     assert.match(showFile.description, /model display only/);
-    assert.deepEqual(Object.keys(clearViewer.inputSchema.properties).sort(), []);
+    assert.deepEqual(Object.keys(clearViewer.inputSchema.properties).sort(), ["session_id"]);
     assert.match(clearViewer.description, /removing all loaded IFC files/i);
     assert.match(setView.description, /BCF\/BCFZIP viewpoint file/);
     assert.match(setView.description, /Inspect the returned viewer screenshot before confirming visual success\./);
@@ -178,6 +183,7 @@ model = ifcopenshell.open('approved.ifc')
 assert len(model.by_type('IfcWall')) == 1
 Path('report.csv').write_text('walls\\n1\\n')
 Path('approved.ifc').write_text('changed copy')
+result = process.pid
 ` });
     const report = output.saved_files.find(file => file.name === "report.csv");
     assert.ok(report?.url);
@@ -188,6 +194,19 @@ Path('approved.ifc').write_text('changed copy')
     const consumed = await client.callTool({ name: "run-python", arguments: { files: [attached.tool_path], code: "raise AssertionError('should not execute')" } });
     assert.equal(consumed.isError, true);
     assert.equal(consumed.structuredContent.file_handoff, undefined);
+
+    const renewedUpload = await promisify(execFile)(file_handoff.command, file_handoff.args);
+    const { files: [renewed] } = JSON.parse(renewedUpload.stdout);
+    const repeat = await callJsonTool(client, "run-python", { files: [renewed.tool_path], code: `
+from js import process
+import ifcopenshell
+assert len(ifcopenshell.open('approved.ifc').by_type('IfcWall')) == 1
+result = process.pid
+` });
+    assert.equal(repeat.result, output.result);
+    assert.deepEqual(await getCopies(), []);
+    const withoutFile = await callJsonTool(client, "run-python", { files: [], code: "from js import process; result = process.pid" });
+    assert.equal(withoutFile.result, output.result);
 
     const failedUpload = await promisify(execFile)(file_handoff.command, file_handoff.args);
     const { files: [failedAttachment] } = JSON.parse(failedUpload.stdout);
@@ -202,15 +221,91 @@ Path('approved.ifc').write_text('changed copy')
     assert.equal((await getCopies()).length, 1);
     const { python_files } = await callJsonTool(client, "open-ifc-viewer", {});
     assert.equal(python_files.find(file => file.name === "approved.ifc").tool_path, manualId);
+    await callJsonTool(client, "run-python", { files: [manualId], code: "from pathlib import Path; assert Path('approved.ifc').is_file()" });
     const revoke = new URL("/python-files/approved", picker);
     revoke.searchParams.set("id", manualId);
     const response = await fetch(revoke, { method: "DELETE", headers: { Origin: picker.origin, "X-IFC-Python-File-Token": picker.hash.slice(1) } });
     assert.equal((await response.json()).removed, true);
     assert.deepEqual(await getCopies(), []);
+    assert.deepEqual((await fs.readdir(cache)).filter(name => name.startsWith("ifc-mcp-sandbox-")), []);
     const revoked = await client.callTool({ name: "run-python", arguments: { files: [manualId], code: "raise AssertionError('should not execute')" } });
     assert.equal(revoked.isError, true);
     assert.equal(revoked.structuredContent.file_handoff, undefined);
   }, { ...process.env, TMPDIR: cache, TMP: cache, TEMP: cache });
+});
+
+test("two IFC sessions on one MCP connection isolate files, viewers, downloads and Python state", async () => {
+  await withMcpClient(async client => {
+    const { file_picker_url, session_id, url } = await callJsonTool(client, "open-ifc-viewer", {});
+    const firstFile = await approvePythonFile(file_picker_url, sampleIfc);
+    const secondFile = await approvePythonFile(file_picker_url, path.join(repoRoot, "tests-browser", "fixtures", "wall.ifc"));
+    const first = await callJsonTool(client, "run-python", { files: [firstFile], code: `
+from pathlib import Path
+from js import process
+assert Path('sample.ifc').is_file()
+Path('/tmp/ifc-mcp-codex-marker').touch()
+Path('copy.ifc').write_bytes(Path('sample.ifc').read_bytes())
+result = process.pid
+` });
+    const download = first.saved_files.find(file => file.name === "copy.ifc").url;
+    await client.callTool({ name: "show-ifc-file", arguments: { file_path: download } });
+    assert.equal((await (await viewerFetch(url, "/metadata")).json()).model_count, 1);
+
+    const other = (await client.callWithoutSession({ name: "open-ifc-viewer" })).structuredContent;
+    assert.notEqual(other.session_id, session_id);
+    assert.notEqual(other.url, url);
+    assert.deepEqual(other.python_files, []);
+    assert.equal((await (await viewerFetch(other.url, "/metadata")).json()).model_count, 0);
+    const foreignFile = await client.callWithoutSession({ name: "run-python", arguments: {
+      files: [firstFile], code: "raise AssertionError('should not execute')", session_id: other.session_id,
+    } });
+    assert.equal(foreignFile.isError, true);
+    assert.equal(foreignFile.structuredContent.file_picker_url, other.file_picker_url);
+    const foreignDownload = await client.callWithoutSession({ name: "show-ifc-file", arguments: {
+      file_path: download, session_id: other.session_id,
+    } });
+    assert.equal(foreignDownload.isError, true);
+    assert.equal((await fetch(new URL(new URL(download).pathname, other.url))).status, 404);
+    const foreignPicker = await fetch(new URL("/python-files/approved", other.file_picker_url), {
+      headers: { "X-IFC-Python-File-Token": new URL(file_picker_url).hash.slice(1) },
+    });
+    assert.equal(foreignPicker.status, 403);
+    const unknown = await client.callWithoutSession({
+      name: "open-ifc-viewer", arguments: { session_id: "unknown-session" },
+    });
+    assert.equal(unknown.isError, true);
+    assert.match(unknown.content[0].text, /Unknown or expired/);
+    assert.equal(unknown.structuredContent, undefined);
+    const isolated = await client.callWithoutSession({ name: "run-python", arguments: {
+      session_id: other.session_id, files: [], code: "from pathlib import Path\nfrom js import process\nassert not Path('/tmp/ifc-mcp-codex-marker').exists()\nresult = process.pid",
+    } }, { timeout: 180_000 });
+    assert.equal(isolated.isError, false, isolated.content[0].text);
+    assert.notEqual(isolated.structuredContent.result, first.result);
+    const second = await callJsonTool(client, "run-python", { files: [secondFile], code: `
+from pathlib import Path
+from js import process
+assert Path('wall.ifc').is_file()
+assert not Path('sample.ifc').exists()
+assert Path('/tmp/ifc-mcp-codex-marker').exists()
+result = process.pid
+` });
+    assert.equal(second.result, first.result);
+    const withoutFile = await callJsonTool(client, "run-python", { files: [], code: "from js import process; result = process.pid" });
+    assert.equal(withoutFile.result, first.result);
+
+    const picker = new URL(file_picker_url);
+    const revoke = new URL("/python-files/approved", picker);
+    revoke.searchParams.set("id", firstFile);
+    const response = await fetch(revoke, { method: "DELETE", headers: { Origin: picker.origin, "X-IFC-Python-File-Token": picker.hash.slice(1) } });
+    assert.equal((await response.json()).removed, true);
+    const afterRevocation = await callJsonTool(client, "run-python", { files: [], code: `
+from pathlib import Path
+from js import process
+assert not Path('/tmp/ifc-mcp-codex-marker').exists()
+result = process.pid
+` });
+    assert.notEqual(afterRevocation.result, first.result);
+  });
 });
 
 test("desktop file handoff cleans up a partial batch when the client cannot open an input", async () => {
@@ -539,7 +634,12 @@ test("MCP viewer tools use one stable viewer URL and can update the same viewer"
     const updated = await updating;
 
     assert.equal(updated.isError, true);
-    assert.deepEqual(updated, result);
+    const session = { session_id: opened.session_id };
+    assert.deepEqual(updated, {
+      ...result,
+      structuredContent: session,
+      content: [...result.content, { type: "text", text: JSON.stringify(session) }],
+    });
     assert.equal(state.has_bcf, true);
     assert.equal(state.bcf_version, 1);
     assert.ok(state.bcf_topic_guid);
@@ -579,7 +679,18 @@ async function withMcpClient(callback, env = process.env) {
   const client = new Client({ name: "ifc-mcp-tools-test", version: "0.1.0" });
   await client.connect(transport);
   try {
-    await callback(client);
+    let session_id;
+    await callback({
+      listTools: (...args) => client.listTools(...args),
+      callWithoutSession: (...args) => client.callTool(...args),
+      async callTool({ arguments: input, ...params }, ...options) {
+        const result = await client.callTool({
+          ...params, arguments: { ...(session_id ? { session_id } : {}), ...input },
+        }, ...options);
+        session_id ??= result.structuredContent?.session_id;
+        return result;
+      },
+    });
   } finally {
     await client.close();
   }
@@ -605,6 +716,7 @@ async function callJsonTool(client, name, args) {
   );
   assert.equal(result.content?.[0]?.type, "text");
   if (name === "run-python") assert.equal(result.isError, false, result.content[0].text);
+  if (name === "set-bcf-view") return result;
   return result.structuredContent ?? result;
 }
 

@@ -94,9 +94,9 @@ test("real stdio accepts fragmented and batched messages, recovers from bad JSON
 test("stdin EOF cancels a pending viewer call and releases its port without a late response", async t => {
   const mcp = rawMcp(t);
   await mcp.connect();
-  const { url } = (await mcp.call(2, "open-ifc-viewer")).structuredContent;
+  const { url, session_id } = (await mcp.call(2, "open-ifc-viewer")).structuredContent;
   await viewerFetch(url, "/state", { method: "POST", headers: { Origin: new URL(url).origin }, body: "{}" });
-  mcp.send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "clear-ifc-viewer", arguments: {} } });
+  mcp.send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "clear-ifc-viewer", arguments: { session_id } } });
   let pending = false;
   for (let i = 0; i < 100; i++) {
     if ((await (await viewerFetch(url, "/state")).json()).request_id) { pending = true; break; }
@@ -117,10 +117,14 @@ test("two real MCP processes keep their ports and model state isolated", async t
   const firstUrl = a.structuredContent.url;
   const secondUrl = b.structuredContent.url;
   assert.notEqual(firstUrl, secondUrl);
-  await first.call(3, "show-ifc-file", { file_path: path.join(repoRoot, "examples", "sample.ifc") });
+  await first.call(3, "show-ifc-file", {
+    file_path: path.join(repoRoot, "examples", "sample.ifc"), session_id: a.structuredContent.session_id,
+  });
   assert.equal((await (await viewerFetch(firstUrl, "/metadata")).json()).model_count, 1);
   assert.equal((await (await viewerFetch(secondUrl, "/metadata")).json()).model_count, 0);
-  const foreign = await second.call(3, "show-ifc-file", { file_path: new URL("/downloads/foreign", firstUrl).href });
+  const foreign = await second.call(3, "show-ifc-file", {
+    file_path: new URL("/downloads/foreign", firstUrl).href, session_id: b.structuredContent.session_id,
+  });
   assert.equal(foreign.isError, true);
   assert.match(foreign.content[0].text, /this running IFC MCP server/);
   await first.close();
