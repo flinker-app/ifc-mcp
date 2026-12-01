@@ -41,7 +41,7 @@ export function createIfcMcpHost({
 
   function sessionFor(id) {
     const [session, other] = sessions.select(id);
-    if (other) throw new Error("Pass session_id when the browser host has more than one IFC session.");
+    if (other) throw new Error("Pass ifc_session_id when the browser host has more than one IFC session.");
     return session;
   }
 

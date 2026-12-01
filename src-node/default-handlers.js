@@ -15,11 +15,11 @@ export function createDefaultIfcMcpToolHandlers({ fileHandoffEntry, runtime, vie
         const file_handoff = fileHandoffEntry && missing.every(({ file }) => !file.startsWith("ifc-file:"))
           ? describePythonFileHandoff(fileHandoffEntry, file_picker_url, missing)
           : undefined;
-        let message = "Select the IFC files at file_picker_url, then pass their tool_path IDs in files with this session_id.";
+        let message = "Select the IFC files at file_picker_url, then pass their tool_path IDs in files with this ifc_session_id.";
         if (file_handoff) {
-          message = "Run the file handoff in your local terminal under its current permissions. Use the command and args, or the shell command for your terminal. Do not request broader permissions for the handoff. Retry run-python with this session_id and the returned single-use tool_path IDs, replacing the entries at file_indices in order. If the handoff is unavailable, offer file_picker_url as an optional fallback.";
+          message = "Run the file handoff in your local terminal under its current permissions. Use the command and args, or the shell command for your terminal. Do not request broader permissions for the handoff. Retry run-python with this ifc_session_id and the returned single-use tool_path IDs, replacing the entries at file_indices in order. If the handoff is unavailable, offer file_picker_url as an optional fallback.";
         } else if (fileHandoffEntry) {
-          message = "A file ID is unavailable in this session, expired, or was already used. Use the session_id that issued it, pass the original local paths for a new handoff, or select the files at file_picker_url.";
+          message = "A file ID is unavailable in this session, expired, or was already used. Use the ifc_session_id that issued it, pass the original local paths for a new handoff, or select the files at file_picker_url.";
         }
         return toolResult({ ok: false, message, file_handoff, file_picker_url });
       }

@@ -154,7 +154,7 @@ import ifcopenshell
 model = ifcopenshell.open(${JSON.stringify(file.name)})
 __assistant_result__ = {"entities": sum(1 for _ in model), "walls": len(model.by_type("IfcWall"))}
 `;
-      let host, session_id;
+      let host, ifc_session_id;
       const calls = [];
       for (let index = 0; index <= repeats; index++) {
         const start = performance.now();
@@ -163,10 +163,10 @@ __assistant_result__ = {"entities": sum(1 for _ in model), "walls": len(model.by
           host = createIfcMcpHost({ files: new Map([["model", { name: file.name, source: file }]]) });
         }
         const output = await host.handleToolCall({ name: "run-python",
-          arguments: { code, files: ["model"], ...(session_id ? { session_id } : {}) } });
+          arguments: { code, files: ["model"], ...(ifc_session_id ? { ifc_session_id } : {}) } });
         const elapsed_ms = performance.now() - start;
         if (output.isError) throw new Error(`Call ${index + 1} for ${file.name} failed: ${JSON.stringify(output.content)}`);
-        session_id ??= output.structuredContent?.session_id;
+        ifc_session_id ??= output.structuredContent?.ifc_session_id;
         calls.push({ elapsed_ms, result: output.structuredContent?.result });
       }
       return calls;
@@ -202,8 +202,8 @@ async function measureQuestions(browser, origin, model, label, { model: modelNam
           const start = performance.now();
           const output = await page.evaluate(toolCall => window.benchmarkHost.handleToolCall(toolCall), { name, arguments: args });
           calls.push({ name, elapsed_ms: performance.now() - start, is_error: output.isError === true,
-            same_session: args?.session_id === sessionId });
-          sessionId ??= output.structuredContent?.session_id;
+            same_session: args?.ifc_session_id === sessionId });
+          sessionId ??= output.structuredContent?.ifc_session_id;
           return output;
         },
       });

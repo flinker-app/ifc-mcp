@@ -114,13 +114,13 @@ async function measure(root, workload) {
     try {
       await client.connect(transport);
       phase = "request";
-      let session_id;
+      let ifc_session_id;
       const run = files => client.callTool({ name: "run-python",
-        arguments: { files, code: workload.code, ...(session_id ? { session_id } : {}) } },
+        arguments: { files, code: workload.code, ...(ifc_session_id ? { ifc_session_id } : {}) } },
         { timeout: 300_000, maxTotalTimeout: 360_000 });
       let result = await run([workload.file]);
       const { file_handoff, file_picker_url } = result.structuredContent ?? {};
-      session_id = result.structuredContent?.session_id;
+      ifc_session_id = result.structuredContent?.ifc_session_id;
       if (file_handoff) {
         phase = "handoff";
         const { stdout } = await exec(file_handoff.command, file_handoff.args, { cwd: root, windowsHide: true });

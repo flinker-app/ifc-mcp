@@ -29,7 +29,7 @@ If your AI client does not open that link automatically, open it in your
 browser.
 
 The desktop MCP tools open an IFC session on the first call and return a
-`session_id`. Clients must pass that ID on follow-up calls,
+`ifc_session_id`. Clients must pass that ID on follow-up calls,
 including file handoff retries and viewer actions. A call without an ID starts
 a clean session. Each session has its own approved files, viewer state,
 downloads, and Pyodide worker, including when chats share an MCP connection.
@@ -340,25 +340,25 @@ const result = await host.handleToolCall({
   name: "show-ifc-file",
   input: { file_path: file.name },
 });
-const { session_id } = result.structuredContent;
+const { ifc_session_id } = result.structuredContent;
 ```
 
 File callbacks receive a filename and `Uint8Array` bytes. The BCF callback
 must return an MCP tool result describing whether the viewpoint was applied.
-Use `host.tools` for the tool definitions. Omit `session_id` on the first call
+Use `host.tools` for the tool definitions. Omit `ifc_session_id` on the first call
 of each chat and pass the returned ID on follow-ups. Use
-`host.getGeneratedFiles(session_id)` for that session's downloads.
+`host.getGeneratedFiles(ifc_session_id)` for that session's downloads.
 
 A file map passed to `createIfcMcpHost()` is shared with its sessions. Pass
-`files(session_id)` to provide a separate map per chat. Viewer callbacks
-receive `request.session_id` so your app can route them to the right viewer.
+`files(ifc_session_id)` to provide a separate map per chat. Viewer callbacks
+receive `request.ifc_session_id` so your app can route them to the right viewer.
 
 When serving the built browser entry, serve `python-worker-browser.js` and the
 `python/` directory beside it. The sandbox loads these assets before executing
 Python. The browser host must allow a sandboxed iframe and a blob worker.
 
-Call `host.closeSession(session_id)` when a chat ends to release its worker
-and downloads. Call `host.resetPythonSession(session_id)` to clear Python
+Call `host.closeSession(ifc_session_id)` when a chat ends to release its worker
+and downloads. Call `host.resetPythonSession(ifc_session_id)` to clear Python
 state when file access is revoked.
 
 </details>
