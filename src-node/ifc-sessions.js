@@ -35,10 +35,10 @@ export function createIfcSessions({ createId, createSession, toolNames = IFC_MCP
     return { ...createSession(id), id, controller: new AbortController(), active: 0 };
   }
 
-  async function call(name, { session_id, ...input }, request) {
+  async function call(name, { ifc_session_id, ...input }, request) {
     if (closed) return toolError("IFC MCP is shutting down.");
-    const session = session_id === undefined ? start() : sessions.get(session_id);
-    if (!session) return toolError("Unknown or expired IFC session_id. Omit session_id to start a new IFC session.");
+    const session = ifc_session_id === undefined ? start() : sessions.get(ifc_session_id);
+    if (!session) return toolError("Unknown or expired ifc_session_id. Omit it to start a new IFC session.");
 
     clearTimeout(session.expiry);
     clearTimeout(session.pythonIdle);
@@ -54,16 +54,16 @@ export function createIfcSessions({ createId, createSession, toolNames = IFC_MCP
     if (request.signal.aborted) cancelCall();
     try {
       signal.throwIfAborted();
-      const result = toolResult(await session.handlers[name](input, { ...request, session_id: session.id, signal }));
-      return withSessionId(result, session.id);
+      const result = toolResult(await session.handlers[name](input, { ...request, ifc_session_id: session.id, signal }));
+      return withIfcSessionId(result, session.id);
     } catch (error) {
-      return withSessionId(toolError(error), session.id);
+      return withIfcSessionId(toolError(error), session.id);
     } finally {
       request.signal.removeEventListener("abort", cancelCall);
       session.controller.signal.removeEventListener("abort", cancelSession);
       session.active--;
       if (session.active === 0 && !session.controller.signal.aborted) {
-        if (session_id === undefined && signal.aborted) {
+        if (ifc_session_id === undefined && signal.aborted) {
           void stop(session);
         } else {
           session.expiry = setTimeout(() => void stop(session), SESSION_IDLE_MS);
@@ -96,11 +96,11 @@ export function createIfcSessions({ createId, createSession, toolNames = IFC_MCP
   };
 }
 
-function withSessionId(result, id) {
+function withIfcSessionId(result, id) {
   const { content, structuredContent } = result;
-  const data = { ...structuredContent, session_id: id };
+  const data = { ...structuredContent, ifc_session_id: id };
   const isJsonResult = content.length === 1 && content[0].type === "text" &&
     content[0].text === JSON.stringify(structuredContent);
-  const sessionBlock = { type: "text", text: JSON.stringify(isJsonResult ? data : { session_id: id }) };
+  const sessionBlock = { type: "text", text: JSON.stringify(isJsonResult ? data : { ifc_session_id: id }) };
   return { ...result, structuredContent: data, content: isJsonResult ? [sessionBlock] : [...content, sessionBlock] };
 }

@@ -5,8 +5,8 @@ const pythonCodeDescription =
   'Raw Python code. Open input files by name, e.g. ifcopenshell.open("model.ifc") or open("model.ifc", "rb").';
 const pythonFilesDescription =
   "Input files. Use [] if none are needed. For desktop paths, follow the returned file_handoff with your normal local terminal permissions and retry with the returned approved tool_path IDs. Use the browser host's file references in a browser. Use the provided filenames in Python.";
-const sessionId = z.string().min(1).optional().describe(
-  "Omit for a new IFC workflow. Pass the returned session_id on every follow-up tool call, including viewer actions and file handoff retries. Use only an ID issued in this conversation and keep it private. If it expires, omit it and reattach the inputs.",
+const ifcSessionId = z.string().min(1).optional().describe(
+  "Omit for a new IFC workflow. Pass the ifc_session_id returned by IFC MCP on every follow-up tool call, including viewer actions and file handoff retries. Keep this ID private. If it expires, omit it and reattach the inputs.",
 );
 
 export const IFC_MCP_TOOL_DEFINITIONS = [
@@ -40,7 +40,7 @@ download URLs in saved_files. Do not assume files were written to the user's wor
     schema: z.strictObject({
       files: z.array(z.string()).describe(pythonFilesDescription),
       code: z.string().describe(pythonCodeDescription),
-      session_id: sessionId,
+      ifc_session_id: ifcSessionId,
     }),
   },
   {
@@ -48,7 +48,7 @@ download URLs in saved_files. Do not assume files were written to the user's wor
     title: "open IFC viewer",
     description:
       "Open the local IFC viewer if it is not already open. Returns its stable URL to open in a browser or webview. On desktop it also returns the Python file picker link and approved tool_path IDs. This does not load IFC files or change view state. Use the viewer tools, not browser automation, to interact with the model.",
-    schema: z.strictObject({ session_id: sessionId }),
+    schema: z.strictObject({ ifc_session_id: ifcSessionId }),
   },
   {
     name: "show-ifc-file",
@@ -59,7 +59,7 @@ download URLs in saved_files. Do not assume files were written to the user's wor
       file_path: z.string().describe(
         "Local IFC/IFCZIP path, browser-local file reference, or generated IFC download URL from run Python saved_files.",
       ),
-      session_id: sessionId,
+      ifc_session_id: ifcSessionId,
     }),
   },
   {
@@ -67,7 +67,7 @@ download URLs in saved_files. Do not assume files were written to the user's wor
     title: "clear IFC viewer",
     description:
       "Clear the open IFC viewer by removing all loaded IFC files and BCF viewpoint state. Respect requests to keep the viewer as it is. The viewer URL and browser tab stay open. Use show-ifc-file after this to load a fresh IFC model.",
-    schema: z.strictObject({ session_id: sessionId }),
+    schema: z.strictObject({ ifc_session_id: ifcSessionId }),
   },
   {
     name: "set-bcf-view",
@@ -150,7 +150,7 @@ else:
       bcf_path: z.string().min(1).regex(/\S/, "BCF path must not be blank.").describe(
         "Local BCF/BCFZIP path, browser-local file reference, or generated BCF download URL from run Python saved_files.",
       ),
-      session_id: sessionId,
+      ifc_session_id: ifcSessionId,
     }),
   },
 ];
@@ -158,7 +158,7 @@ else:
 export const IFC_MCP_TOOL_NAMES = IFC_MCP_TOOL_DEFINITIONS.map((tool) => tool.name);
 
 export function withoutIfcSession(tool) {
-  return { ...tool, schema: tool.schema.omit({ session_id: true }) };
+  return { ...tool, schema: tool.schema.omit({ ifc_session_id: true }) };
 }
 
 export function getIfcMcpToolDefinition(name) {

@@ -27,10 +27,10 @@ const test = base.extend({
       await page.goto(url);
       await connected;
       await page.evaluate(() => window.ifcMcpViewer.ready);
-      const sessionId = opened.structuredContent.session_id;
+      const sessionId = opened.structuredContent.ifc_session_id;
       await use({ client, url, sessionId, filePickerUrl: opened.structuredContent.file_picker_url,
         call: (name, args = {}) => client.callTool({
-          name, arguments: { session_id: sessionId, ...args },
+          name, arguments: { ifc_session_id: sessionId, ...args },
         }, { timeout: name === "run-python" ? 180_000 : 60_000 }) });
     } finally {
       await page.goto("about:blank").catch(() => {});
@@ -154,9 +154,9 @@ print(ifcopenshell.version)
   expect(withoutScreenshot.content).toEqual([
     { type: "text", text: "BCF applied." },
     { type: "text", text: "Viewer screenshot unavailable: Test snapshot failure" },
-    { type: "text", text: JSON.stringify({ session_id: mcp.sessionId }) },
+    { type: "text", text: JSON.stringify({ ifc_session_id: mcp.sessionId }) },
   ]);
-  expect(withoutScreenshot.structuredContent.session_id).toBe(mcp.sessionId);
+  expect(withoutScreenshot.structuredContent.ifc_session_id).toBe(mcp.sessionId);
 
   const cleared = await mcp.call("clear-ifc-viewer");
   expect(cleared.isError).toBe(false);

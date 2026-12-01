@@ -89,19 +89,19 @@ async function measureChat(agent, page, directory, signal) {
     const prompt = item.prompt.replace(/\b(?:office|facade)\.ifc\b/g, name => `"${path.join(directory, name)}"`);
     const turn = await agent.ask(prompt);
     const calls = turn.items.filter(call => call.type === "mcpToolCall");
-    const callsWithSession = calls.filter(call => call.result?.structuredContent?.session_id);
+    const callsWithSession = calls.filter(call => call.result?.structuredContent?.ifc_session_id);
     const first = callsWithSession[0];
-    const session = first?.result.structuredContent.session_id;
+    const session = first?.result.structuredContent.ifc_session_id;
     const issues = [];
     if (!first) issues.push("No IFC session was returned");
-    if (item.session === "new" && (first?.arguments?.session_id != null || (originalSession && session === originalSession))) {
+    if (item.session === "new" && (first?.arguments?.ifc_session_id != null || (originalSession && session === originalSession))) {
       issues.push("The agent did not start a fresh IFC session");
     }
-    if (item.session === "continue" && (!originalSession || first?.arguments?.session_id !== originalSession || session !== originalSession)) {
+    if (item.session === "continue" && (!originalSession || first?.arguments?.ifc_session_id !== originalSession || session !== originalSession)) {
       issues.push("The agent did not carry the original IFC session into this turn");
     }
-    if (first && calls.slice(calls.indexOf(first) + 1).some(call => call.arguments?.session_id !== session ||
-      call.result?.structuredContent?.session_id !== session)) {
+    if (first && calls.slice(calls.indexOf(first) + 1).some(call => call.arguments?.ifc_session_id !== session ||
+      call.result?.structuredContent?.ifc_session_id !== session)) {
       issues.push("An IFC follow-up lost the session ID");
     }
 
@@ -150,8 +150,8 @@ async function measureChat(agent, page, directory, signal) {
       python_ms: execution?.durationMs ?? null, original_viewer_models: originalModels, issues,
       calls: calls.map(call => {
         const data = call.result?.structuredContent;
-        return { tool: call.tool, elapsed_ms: call.durationMs, supplied_session: label(call.arguments?.session_id),
-          returned_session: label(data?.session_id), handoff_requested: Boolean(data?.file_handoff), status: call.status };
+        return { tool: call.tool, elapsed_ms: call.durationMs, supplied_session: label(call.arguments?.ifc_session_id),
+          returned_session: label(data?.ifc_session_id), handoff_requested: Boolean(data?.file_handoff), status: call.status };
       }),
       terminal_handoffs: handoffs.map(call => ({ status: call.status, exit_code: call.exitCode, elapsed_ms: call.durationMs })) });
     if (issues.length) console.log(`${item.id}: ${issues.join(". ")}`);

@@ -138,7 +138,7 @@ export async function startCodexBenchmark({ directory, model, effort, tools, cal
       "Unrelated MCP tools are available to the benchmark agent");
     if (mcp) {
       const registered = inventory.data.find(server => server.name === mcp.name);
-      assert.ok(Object.values(registered?.tools ?? {}).some(tool => tool.name === "run-python" && tool.inputSchema?.properties?.session_id),
+      assert.ok(Object.values(registered?.tools ?? {}).some(tool => tool.name === "run-python" && tool.inputSchema?.properties?.ifc_session_id),
         "Codex could not discover the session-aware IFC MCP server");
     }
     return {
