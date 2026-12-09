@@ -75,4 +75,4 @@ export {
   IFC_MCP_TOOL_NAMES,
   getIfcMcpToolDefinition,
 } from "./tool-definitions.js";
-export { toolResult, toolError, toolResultText, bcfToolResult } from "./tool-results.js";
+export { toolResult, toolError, toolResultText, bcfToolResult, bcfViewResult } from "./tool-results.js";

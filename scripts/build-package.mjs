@@ -123,7 +123,6 @@ await build({
 });
 
 await fs.writeFile(viewerTarget, await minifyViewerHtml(await fs.readFile(viewerSource, "utf8")));
-await fs.copyFile(path.join(root, "src-node", "static", "python-files.html"), path.join(dist, "static", "python-files.html"));
 
 async function minifyViewerHtml(html) {
   const scriptMatch = html.match(/<script type="module">([\s\S]*?)<\/script>/);

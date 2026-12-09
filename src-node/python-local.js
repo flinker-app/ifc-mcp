@@ -12,23 +12,12 @@ const dist = new URL("../dist/", import.meta.url);
 const MAX_REPLY_BYTES = 128 * 1024 * 1024;
 const windowsLauncher = process.platform === "win32" ? fileURLToPath(new URL("sandbox/windows.exe", dist)) : null;
 
-export function createLocalPythonRuntime() {
-  const session = createPythonSession(openSandbox);
-  const approvals = new Set();
-  function reset() {
-    approvals.clear();
-    return session.reset();
-  }
+export function createLocalPythonRuntime(open = openSandbox) {
+  const session = createPythonSession(open);
   return {
     readsLocalFiles: true,
-    reset,
-    revoke(id) {
-      if (id === undefined || approvals.has(id)) return reset();
-    },
-    runPythonInWorker(code, files = [], options = {}) {
-      for (const file of files) if (file.approval) approvals.add(file.approval);
-      return session.runPythonInWorker(code, files, options);
-    },
+    reset: session.reset,
+    runPythonInWorker: (code, files = [], options = {}) => session.runPythonInWorker(code, files, options),
   };
 }
 

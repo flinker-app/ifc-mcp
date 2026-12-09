@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer } from "../src-node/server.js";
 import { createIfcMcpHost } from "../src-node/browser.js";
-import { bcfToolResult, pythonToolResult, toolError, toolResult, toolResultText } from "../src-node/tool-results.js";
+import { bcfToolResult, bcfViewResult, pythonToolResult, toolError, toolResult, toolResultText } from "../src-node/tool-results.js";
 
 test("BCF results use standard success/error messages without public reports", () => {
   for (const [application, issues, isError] of [
@@ -23,6 +23,39 @@ test("BCF results use standard success/error messages without public reports", (
   }
   assert.equal(toolResultText(bcfToolResult({ application: "applied" })), "BCF applied.");
   assert.match(toolResultText(bcfToolResult()), /could not be confirmed/);
+});
+
+test("every viewer answers a BCF view with the outcome as text and structured data, plus its picture", () => {
+  const image = { mimeType: "image/png", data: "aGVsbG8=" };
+  const applied = bcfViewResult({ loaded: true, application: "applied", issues: [], extra: "not passed on" }, { image });
+  CallToolResultSchema.parse(applied);
+  assert.deepEqual(applied, {
+    isError: false,
+    content: [{ type: "text", text: "BCF applied." }, { type: "image", ...image }],
+    structuredContent: { loaded: true, application: "applied", issues: [], summary: "BCF applied.", visual_evidence: "viewer_snapshot" },
+  });
+
+  const partial = bcfViewResult({ loaded: true, application: "partial",
+    issues: [{ severity: "warning", code: "missing", message: "One component was not found." }] }, { imageError: "No snapshot" });
+  assert.equal(partial.isError, true);
+  assert.deepEqual(partial.content.map(part => part.text),
+    ["BCF partly applied.\nWarning: One component was not found.", "Viewer screenshot unavailable: No snapshot"]);
+  assert.deepEqual(partial.structuredContent, { loaded: true, application: "partial",
+    issues: [{ severity: "warning", message: "One component was not found." }],
+    summary: "BCF partly applied.", visual_evidence: "unavailable" });
+
+  // A viewer that already answers with a complete result keeps its own picture.
+  const own = { type: "image", mimeType: "image/png", data: "b3du" };
+  const ready = bcfViewResult({ content: [{ type: "text", text: "BCF applied." }, own],
+    structuredContent: { loaded: true, application: "applied", issues: [] } }, { image });
+  assert.deepEqual(ready.content, [{ type: "text", text: "BCF applied." }, own]);
+  assert.equal(ready.structuredContent.visual_evidence, "viewer_snapshot");
+
+  const complete = { isError: false, content: [{ type: "text", text: "BCF applied." }] };
+  assert.deepEqual(bcfViewResult(complete, { image }), complete);
+
+  assert.equal(bcfViewResult().structuredContent.application, "unconfirmed");
+  assert.equal(bcfViewResult().isError, true);
 });
 
 test("Python privacy filtering applies equally to text and structured content", () => {

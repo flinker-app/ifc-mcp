@@ -167,6 +167,31 @@ test("Node reuses the runtime and forwards cancellation without overlapping exec
   assert.equal(sdk.calls, 2);
 });
 
+test("a host sandbox receives local IFC paths from run-python", async () => {
+  const sample = await fs.realpath(new URL("../examples/sample.ifc", import.meta.url));
+  const received = [];
+  let closed = 0;
+  const openPythonSandbox = async () => ({
+    closed: false,
+    close: async () => { closed++; },
+    run: async ({ code, files }) => { received.push({ code, files }); return { stdout: "host sandbox\n", files: [] }; },
+  });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const server = serveStdio(() => createServer({ openPythonSandbox }), { transport: serverTransport });
+  const client = new Client({ name: "host-sandbox-test", version: "1" });
+  try {
+    await client.connect(clientTransport);
+    const result = await client.callTool({ name: "run-python", arguments: { files: [sample], code: "print('hello')" } });
+    assert.equal(result.isError, false, toolResultText(result));
+    assert.equal(result.structuredContent.stdout, "host sandbox\n");
+    assert.deepEqual(result.structuredContent.uploaded_files.map(file => [file.name, file.path]), [["sample.ifc", sample]]);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].code, "print('hello')");
+    assert.deepEqual(received[0].files.map(file => [file.name, file.localPath]), [["sample.ifc", sample]]);
+  } finally { await client.close(); await server.close(); }
+  assert.equal(closed, 1, "Closing the connection must close the host sandbox");
+});
+
 test("truncation preserves a standard Python error result", () => {
   const result = pythonToolResult({ isError: true, content: [{ type: "text", text: "x".repeat(30000) }] });
   assert.equal(result.isError, true);

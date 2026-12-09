@@ -37,6 +37,30 @@ export function bcfToolResult(report) {
   return toolResult([action, ...messages].join("\n"), report?.application !== "applied" || report?.status === "error" || issues.some(issue => issue.severity === "error"));
 }
 
+// What every viewer answers after a BCF view: the outcome, and the viewer's picture once the
+// view is applied. The outcome is also structured, because some AI clients pass on only that part.
+export function bcfViewResult(report, { image, imageError } = {}) {
+  const reply = bcfToolResult(report);
+  const ready = Boolean(report) && typeof report === "object" && "content" in report;
+  const data = (ready ? report.structuredContent : report) ?? {};
+  // A complete result from the viewer that gives no report is passed on as it is.
+  if (ready && !report.structuredContent) return reply;
+  const content = [...reply.content];
+  if (image && !content.some(part => part.type === "image")) {
+    content.push({ type: "image", mimeType: image.mimeType, data: image.data });
+  } else if (imageError) {
+    content.push({ type: "text", text: `Viewer screenshot unavailable: ${imageError}` });
+  }
+  return { ...reply, content, structuredContent: {
+    loaded: data.loaded === true,
+    application: typeof data.application === "string" ? data.application : "unconfirmed",
+    issues: (Array.isArray(data.issues) ? data.issues : []).filter(issue => typeof issue?.message === "string")
+      .map(issue => ({ severity: issue.severity === "warning" ? "warning" : "error", message: issue.message })),
+    summary: toolResultText(reply).split("\n")[0],
+    visual_evidence: content.some(part => part.type === "image") ? "viewer_snapshot" : "unavailable",
+  } };
+}
+
 // Keep worker file bytes and raw IFC out of both text and structured model input.
 export function pythonToolResult(value) {
   const text = localResultJson(value);

@@ -9,7 +9,7 @@ import vm from "node:vm";
 
 import { createBcfBytes, createBcfFile, readBcfTopics } from "../src-node/bcf.js";
 import { configureDesktopViewer } from "../src-node/desktop-viewer.js";
-import { toolResult, toolError, toolResultText, bcfToolResult } from "../src-node/tool-results.js";
+import { toolResult, toolError, toolResultText, bcfToolResult, bcfViewResult } from "../src-node/tool-results.js";
 import { executeIfcPython } from "../src-node/python-runner.js";
 import {
   clearViewer,
@@ -214,7 +214,7 @@ test("browser viewer waits for long loads and returns load, BCF and clear result
     .match(/<script type="module">([\s\S]*?)<\/script>/)[1].replace(/^\s*import .*;$/gm, "");
   try {
     await vm.runInNewContext(`(async () => { ${script} })()`, {
-      toolResult, toolError, bcfToolResult,
+      toolResult, toolError, bcfViewResult,
       Viewer: class {
         ready = Promise.resolve();
         async add(name) {
@@ -457,6 +457,113 @@ fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args }) + "\\n");
       [fixture.path, bcfPath],
       ["--ifc-mcp-clear-viewer"],
     ]);
+  } finally {
+    configureDesktopViewer(null);
+    resetViewerForTests();
+  }
+});
+
+test("a desktop viewer that answers confirms the BCF view with its screenshot", async () => {
+  resetViewerForTests();
+  const fixture = await sampleIfcFixture();
+  const created = await createBcfBytes({
+    title: "Desktop BCF",
+    selectedGlobalIds: [fixture.wallGuid],
+    ifcFilename: path.basename(fixture.path),
+  });
+  const bcfPath = path.join(fixture.root, "desktop-view.bcfzip");
+  await fs.writeFile(bcfPath, created.bytes);
+
+  // Stands in for the viewer app: it answers next to the request file, as the app does.
+  const logPath = path.join(fixture.root, "desktop-requests.ndjson");
+  const answerPath = path.join(fixture.root, "answer.json");
+  const viewerPath = path.join(fixture.root, "desktop-viewer.mjs");
+  await fs.writeFile(viewerPath, `
+import fs from "node:fs";
+const args = process.argv.slice(2);
+const requestPath = args.find((arg) => arg.startsWith("--ifc-mcp-request="))?.slice("--ifc-mcp-request=".length);
+if (requestPath) {
+  const request = JSON.parse(fs.readFileSync(requestPath, "utf8"));
+  fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, request }) + "\\n");
+  const resultPath = requestPath.replace(/\\.request\\.json$/, ".result.json");
+  if (fs.existsSync(${JSON.stringify(answerPath)})) {
+    fs.copyFileSync(${JSON.stringify(answerPath)}, resultPath + ".tmp");
+    fs.renameSync(resultPath + ".tmp", resultPath);
+  }
+}
+`);
+  const configure = (requestTimeoutMs) => configureDesktopViewer({
+    exePath: process.execPath,
+    argsPrefix: [viewerPath],
+    clearArg: "--ifc-mcp-clear-viewer",
+    spawnEnv: process.env,
+    requestArg: "--ifc-mcp-request",
+    requestTimeoutMs,
+  });
+  const image = Buffer.from("not a real picture").toString("base64");
+
+  try {
+    configure(20000);
+    await loadIfcFile({ filePath: fixture.path });
+
+    await fs.writeFile(answerPath, JSON.stringify({
+      report: { loaded: true, application: "applied", issues: [], content: [{ type: "text", text: "injected" }] },
+      image: { mimeType: "image/png", data: image },
+    }));
+    const applied = await setViewerBcfState({ bcfPath });
+    assert.equal(applied.isError, false, toolResultText(applied));
+    assert.deepEqual(applied.content, [
+      { type: "text", text: "BCF applied." },
+      { type: "image", mimeType: "image/png", data: image },
+    ]);
+    assert.deepEqual(applied.structuredContent, {
+      loaded: true, application: "applied", issues: [], summary: "BCF applied.", visual_evidence: "viewer_snapshot",
+    });
+
+    const [launch] = (await fs.readFile(logPath, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(launch.args.slice(1), [fixture.path, bcfPath]);
+    assert.equal(launch.request.bcf_topic_guid, created.metadata.topic_guid);
+    const requestFolder = path.dirname(launch.args[0].slice("--ifc-mcp-request=".length));
+    assert.equal(requestFolder, path.join(os.tmpdir(), "ifc-mcp-desktop-viewer", String(process.pid)));
+    assert.deepEqual((await fs.readdir(requestFolder)).filter((name) => name.endsWith(".json")), [],
+      "Request and answer files must be removed after the call");
+
+    await fs.writeFile(answerPath, JSON.stringify({
+      report: { loaded: true, application: "partial", issues: [{ severity: "warning", code: "x", message: "2 components were not found." }] },
+      image: { mimeType: "text/html", data: "<script>" },
+      image_error: "The viewer did not produce a snapshot",
+    }));
+    const partial = await setViewerBcfState({ bcfPath });
+    assert.equal(partial.isError, true);
+    assert.deepEqual(partial.content.map((part) => part.text), [
+      "BCF partly applied.\nWarning: 2 components were not found.",
+      "Viewer screenshot unavailable: The viewer did not produce a snapshot",
+    ]);
+    assert.deepEqual(partial.structuredContent, {
+      loaded: true, application: "partial", issues: [{ severity: "warning", message: "2 components were not found." }],
+      summary: "BCF partly applied.", visual_evidence: "unavailable",
+    });
+
+    await fs.writeFile(answerPath, JSON.stringify({ error: "Could not import desktop-view.bcfzip" }));
+    const failed = await setViewerBcfState({ bcfPath });
+    assert.equal(failed.isError, true);
+    assert.equal(toolResultText(failed), "BCF could not be applied.\nCould not import desktop-view.bcfzip");
+    assert.equal(failed.structuredContent.application, "failed");
+
+    await fs.writeFile(answerPath, "x".repeat(600 * 1024));
+    assert.match(toolResultText(await setViewerBcfState({ bcfPath })), /answer is too large/);
+
+    // A viewer that does not answer leaves the view unconfirmed, and a cancelled call stops waiting.
+    await fs.rm(answerPath);
+    configure(1500);
+    const silent = await setViewerBcfState({ bcfPath });
+    assert.equal(silent.isError, true);
+    assert.match(toolResultText(silent), /could not be confirmed/);
+
+    configure(20000);
+    const started = Date.now();
+    await assert.rejects(setViewerBcfState({ bcfPath, signal: AbortSignal.timeout(500) }), { name: "TimeoutError" });
+    assert.ok(Date.now() - started < 10000);
   } finally {
     configureDesktopViewer(null);
     resetViewerForTests();

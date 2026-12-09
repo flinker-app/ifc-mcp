@@ -12,5 +12,9 @@ export const IFCOPENSHELL_BUILD = Object.freeze({
   packagedSha256: "aedd30d015bc133c530c2399274322b7ddb1ff6c3de2386ea548867809fe8922",
 });
 export const DEFAULT_MAX_OUTPUT_CHARS = 200_000;
+// What a viewer may send back after applying a request.
+export const MAX_VIEWER_RESULT_BYTES = 64 * 1024;
+// The viewer SDK caps snapshot files at 256 KiB before base64 encoding.
+export const MAX_VIEWER_IMAGE_BASE64_BYTES = 4 * Math.ceil((256 * 1024) / 3);
 export const DEFAULT_VIEWER_PORT = 8765;
 export const DEFAULT_VIEWER_URL = `http://127.0.0.1:${DEFAULT_VIEWER_PORT}`;
