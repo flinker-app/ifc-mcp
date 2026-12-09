@@ -16,7 +16,6 @@ const runningRuntimes = new WeakSet();
 export async function executeIfcPython({
   code,
   files = [],
-  attachments = null,
   workingDirectory = null,
   maxOutputChars = DEFAULT_MAX_OUTPUT_CHARS,
   runtime = localPython,
@@ -29,7 +28,7 @@ export async function executeIfcPython({
   }
 
   const cwd = resolveWorkingDirectory(workingDirectory);
-  const inputFiles = attachments === null ? resolveInputFiles(files) : resolveAttachments(attachments);
+  const inputFiles = resolveInputFiles(files);
 
   try {
     const output = await runRuntime({ code, inputFiles, runtime, publishDownload, signal });
@@ -153,12 +152,20 @@ function resolveInputFiles(files) {
     if (!file || typeof file !== "string") {
       throw new Error(`files[${index}] must be a non-empty string`);
     }
-    const sourcePath = resolvePath(file, {
-      suffixes: IFC_SUFFIXES,
-      description: `files[${index}]`,
-    });
+    const description = `files[${index}]`;
+    // Check the name first, so other file types are refused without touching the disk.
+    if (!IFC_SUFFIXES.includes(path.extname(file).toLowerCase())) {
+      throw new Error(`${description} must be a local IFC or IFCZIP path`);
+    }
+    // The resolved target is checked again, so a link cannot point Python at another file type.
+    const sourcePath = resolvePath(file, { suffixes: IFC_SUFFIXES, description });
+    const stat = fsStatSync(sourcePath);
+    if (!stat?.isFile() || stat.size < 1) {
+      throw new Error(`${description} must be a nonempty IFC or IFCZIP file: ${sourcePath}`);
+    }
     return {
       path: sourcePath,
+      size: stat.size,
       name: uniqueInputFileName(path.basename(sourcePath), usedNames, index + 1),
     };
   });
@@ -167,9 +174,9 @@ function resolveInputFiles(files) {
 async function buildRuntimeInputFiles(inputFiles, onDisk) {
   const files = [];
   for (const inputFile of inputFiles) {
-    const localPath = inputFile.localPath ?? inputFile.path;
+    const localPath = inputFile.path;
     if (onDisk) {
-      files.push({ name: inputFile.name, localPath, approval: inputFile.approval, size: inputFile.size ?? (await fs.stat(localPath)).size,
+      files.push({ name: inputFile.name, localPath, size: inputFile.size,
         sourcePath: inputFile.path, type: "application/octet-stream" });
       continue;
     }
@@ -186,17 +193,6 @@ async function buildRuntimeInputFiles(inputFiles, onDisk) {
     });
   }
   return files;
-}
-
-function resolveAttachments(attachments) {
-  const usedNames = new Set();
-  return attachments.map(({ name, localPath, size_bytes, tool_path, approval }, index) => ({
-    name: uniqueInputFileName(name, usedNames, index + 1),
-    path: tool_path,
-    localPath,
-    approval,
-    size: size_bytes,
-  }));
 }
 
 function uniqueInputFileName(baseName, usedNames, fallbackIndex) {

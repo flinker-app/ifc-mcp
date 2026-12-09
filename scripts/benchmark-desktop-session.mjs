@@ -105,19 +105,13 @@ async function measureChat(agent, page, directory, signal) {
       issues.push("An IFC follow-up lost the session ID");
     }
 
-    const commands = turn.items.filter(call => call.type === "commandExecution");
-    const handoffs = commands.filter(call => /\battach\b/.test(call.command));
     const executions = calls.filter(call => call.tool === "run-python" && call.result?.structuredContent?.uploaded_files?.length);
     const execution = executions.find(call => {
       const data = call.result.structuredContent;
       return item.count?.test(JSON.stringify([data.result, data.stdout])) && data.uploaded_files.some(file => file.name === item.file);
     });
-    if (item.count) {
-      if (!execution || !item.count.test(turn.answer)) issues.push("The IFC Python result and answer did not confirm the expected count");
-      if (!execution?.arguments?.files?.some(ref => ref.startsWith("ifc-file:") &&
-        handoffs.some(command => command.exitCode === 0 && command.aggregatedOutput?.includes(ref)))) {
-        issues.push("The agent did not retry with an approval ID from the native terminal handoff");
-      }
+    if (item.count && (!execution || !item.count.test(turn.answer))) {
+      issues.push("The IFC Python result and answer did not confirm the expected count");
     }
 
     const viewerTool = item.viewer === "open" ? "open-ifc-viewer" : "show-ifc-file";
@@ -145,15 +139,14 @@ async function measureChat(agent, page, directory, signal) {
 
     const answer = turn.answer.replaceAll(directory, "[fixtures]")
       .replace(/http:\/\/127\.0\.0\.1:\d+[^\s)\x60]*/g, "[IFC link]")
-      .replace(/ifc-file:[\w-]+|[\w-]{43}/g, "[IFC token]");
+      .replace(/[\w-]{43}/g, "[IFC token]");
     measurements.push({ id: item.id, prompt: item.prompt, expected_session: item.session, answer, answer_ms: turn.elapsed_ms,
       python_ms: execution?.durationMs ?? null, original_viewer_models: originalModels, issues,
       calls: calls.map(call => {
         const data = call.result?.structuredContent;
         return { tool: call.tool, elapsed_ms: call.durationMs, supplied_session: label(call.arguments?.ifc_session_id),
-          returned_session: label(data?.ifc_session_id), handoff_requested: Boolean(data?.file_handoff), status: call.status };
-      }),
-      terminal_handoffs: handoffs.map(call => ({ status: call.status, exit_code: call.exitCode, elapsed_ms: call.durationMs })) });
+          returned_session: label(data?.ifc_session_id), status: call.status };
+      }) });
     if (issues.length) console.log(`${item.id}: ${issues.join(". ")}`);
   }
   return measurements;

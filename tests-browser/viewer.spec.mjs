@@ -28,7 +28,7 @@ const test = base.extend({
       await connected;
       await page.evaluate(() => window.ifcMcpViewer.ready);
       const sessionId = opened.structuredContent.ifc_session_id;
-      await use({ client, url, sessionId, filePickerUrl: opened.structuredContent.file_picker_url,
+      await use({ client, url, sessionId,
         call: (name, args = {}) => client.callTool({
           name, arguments: { ifc_session_id: sessionId, ...args },
         }, { timeout: name === "run-python" ? 180_000 : 60_000 }) });
@@ -69,15 +69,9 @@ test("published viewer renders IFC, survives reload and round-trips BCF state", 
   expect(reloaded.structuredContent.url).toBe(mcp.url);
   expect(reloaded.structuredContent.model_count).toBe(1);
 
-  const picker = await page.context().newPage();
-  await picker.goto(mcp.filePickerUrl);
-  await expect(picker.locator("input[type=file]")).toBeEnabled();
-  await picker.locator("input[type=file]").setInputFiles(wallPath);
-  await expect(picker.getByRole("status")).toHaveText("Files are ready to use in IFC MCP.");
-  const toolPath = await picker.locator("code").innerText();
-  await picker.close();
+  // Python attaches the model that is already open in the viewer by its path.
   const created = await mcp.call("run-python", {
-    files: [toolPath],
+    files: [wallPath],
     code: `
 from uuid import uuid4
 
@@ -118,6 +112,10 @@ print(ifcopenshell.version)
   const applied = await mcp.call("set-bcf-view", { bcf_path: bcfPath });
   expect(applied.isError).toBe(false);
   expect(applied.content[0].text).toBe("BCF applied.");
+  // Some AI clients pass on only the structured result, so the outcome is there too.
+  expect(applied.structuredContent).toMatchObject({
+    loaded: true, application: "applied", issues: [], summary: "BCF applied.", visual_evidence: "viewer_snapshot",
+  });
   const screenshot = applied.content.find(part => part.type === "image");
   expect(screenshot?.mimeType).toMatch(/^image\/(png|jpeg)$/);
   const imageBytes = Buffer.from(screenshot.data, "base64");
@@ -156,7 +154,9 @@ print(ifcopenshell.version)
     { type: "text", text: "Viewer screenshot unavailable: Test snapshot failure" },
     { type: "text", text: JSON.stringify({ ifc_session_id: mcp.sessionId }) },
   ]);
-  expect(withoutScreenshot.structuredContent.ifc_session_id).toBe(mcp.sessionId);
+  expect(withoutScreenshot.structuredContent).toMatchObject({
+    application: "applied", visual_evidence: "unavailable", ifc_session_id: mcp.sessionId,
+  });
 
   const cleared = await mcp.call("clear-ifc-viewer");
   expect(cleared.isError).toBe(false);

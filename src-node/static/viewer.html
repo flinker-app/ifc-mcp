@@ -23,7 +23,7 @@
 
   <script type="module">
     import { Viewer, bcf } from "https://cdn.flinker.app/ifc-viewer/v4.0.31/ifc-viewer.es.js";
-    import { toolResult, toolError, bcfToolResult } from "/tool-results.js";
+    import { toolResult, toolError, bcfViewResult } from "/tool-results.js";
 
     const token = location.hash.slice(1);
     const authHeaders = { "X-IFC-Viewer-Token": token };
@@ -120,16 +120,14 @@
             const selected = await viewer.selectTopic(state.bcf_topic_guid);
             if (selected) result = { ...result, ...selected, issues: [...(result?.issues || []), ...(selected.issues || [])] };
           }
-          const reply = bcfToolResult(result);
           const report = result?.structuredContent ?? result;
           if (!["applied", "partial"].includes(report?.application)
             || report.issues?.some(issue => issue.code === "viewpoint-superseded")
-            || reply.content.some(part => part.type === "image")) return reply;
+            || result.content?.some?.(part => part.type === "image")) return bcfViewResult(result);
           try {
-            return { ...reply, content: [...reply.content, await captureViewpointImage()] };
+            return bcfViewResult(result, { image: await captureViewpointImage() });
           } catch (error) {
-            return { ...reply, content: [...reply.content,
-              { type: "text", text: `Viewer screenshot unavailable: ${error.message}` }] };
+            return bcfViewResult(result, { imageError: error.message });
           }
         } finally {
           loadedBcfVersion = state.bcf_version;

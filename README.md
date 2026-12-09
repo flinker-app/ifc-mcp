@@ -30,8 +30,8 @@ browser.
 
 The desktop MCP tools open an IFC session on the first call and return a
 `ifc_session_id`. Clients must pass that ID on follow-up calls,
-including file handoff retries and viewer actions. A call without an ID starts
-a clean session. Each session has its own approved files, viewer state,
+including viewer actions. A call without an ID starts
+a clean session. Each session has its own viewer state,
 downloads, and Pyodide worker, including when chats share an MCP connection.
 
 Each viewer has a stable localhost URL within its IFC session. Open the complete
@@ -45,15 +45,14 @@ terminates its local Python worker. The next call starts a fresh runtime.
 
 The package includes Pyodide 0.28.3, the checksum-verified IfcOpenShell wheel,
 and the Python packages needed for offline execution. Pyodide stays warm across
-file changes within an IFC session. Five minutes without an IFC tool call or
-revoking a used file approval clears the worker. The next Python call starts a
-fresh runtime.
+file changes within an IFC session. Five minutes without an IFC tool call
+clears the worker. The next Python call starts a fresh runtime.
 
 IFC MCP accepts IFC and IFCZIP files.
 
-For local analysis, give your assistant the file path. A client with local
-terminal access can hand the file to IFC MCP using its existing permissions.
-If the handoff is unavailable, you can select the file using the picker link.
+For local analysis, give your assistant the file path. Your assistant passes
+that path to IFC MCP, which gives Python a private copy of the file. There is
+nothing else to select, upload or approve.
 
 Use `run-python` with `bcf-client` to create BCF viewpoints, including
 orthographic cameras. The connected browser viewer returns a rendered screenshot
@@ -404,7 +403,7 @@ before publishing.
 To compare resource use with another checkout, install its npm dependencies and
 run `npm run benchmark:ifcopenshell -- --memory <checkout> [model.ifc ...]`.
 The benchmark measures average and peak resident memory and CPU use across the
-MCP server, its sandbox workers and the terminal handoff. On Windows it also
+MCP server and its sandbox workers. On Windows it also
 records private memory, GPU utilization, and shared and dedicated GPU memory.
 It reads small ranges of a 256 MiB fixture and parses the supplied IFC models. Set
 `IFC_BENCHMARK_MEMORY_MIB` to change the range fixture size. Results are written
@@ -415,13 +414,16 @@ to `.ifc-mcp/ifcopenshell-memory-benchmark.json`.
 - **Your model stays local.** IFC MCP processes IFC files on your device and
   runs the viewer locally. Your AI client receives tool results and temporary links to
   generated files. Save any downloads you want to keep.
-- **Python works in a sandbox.** It receives the files you attach and writes
-  to a temporary workspace. The sandbox blocks network access, changes to your
-  original files, and reads of unrelated file contents. On Linux it can still
-  see some basic file information, such as whether a named file exists.
+- **Python works in a sandbox.** It receives a private copy of each file your
+  assistant attaches and writes to a temporary workspace. The sandbox blocks
+  network access, changes to your original files, and reads of unrelated file
+  contents. On Linux it can still see some basic file information, such as
+  whether a named file exists.
+- **Python only receives IFC files.** Your assistant attaches a file by passing
+  its local path. IFC MCP accepts only existing, nonempty IFC and IFCZIP files,
+  and refuses every other file type before reading it. Your AI client asks you
+  to allow IFC MCP tool calls according to its own settings.
 - **Access is temporary.** Python can retain data between calls in the same
   session. After five minutes without an IFC tool call, the worker shuts down.
-  The session expires after an hour. On desktop, a file approved in the terminal
-  is available for one call. An unused approval expires after five minutes.
-  Files selected in the picker stay available until you remove them or the
-  session ends. Removing a file that Python has used clears its worker.
+  The session expires after an hour. Each call receives only the files attached
+  to that call.

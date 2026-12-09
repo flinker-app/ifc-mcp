@@ -5,7 +5,7 @@ import { timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 
-import { BCF_SUFFIXES, DEFAULT_VIEWER_PORT, IFC_SUFFIXES } from "./constants.js";
+import { BCF_SUFFIXES, DEFAULT_VIEWER_PORT, IFC_SUFFIXES, MAX_VIEWER_IMAGE_BASE64_BYTES, MAX_VIEWER_RESULT_BYTES } from "./constants.js";
 import { createBcfBytes, readBcfTopics, readBcfTopicsFromBytes } from "./bcf.js";
 import {
   applyBcfStateWithDesktopViewer,
@@ -14,36 +14,26 @@ import {
   openWithDesktopViewer,
 } from "./desktop-viewer.js";
 import { addDownload, clearDownloads, createDownloadStore, getDownload } from "./downloads.js";
-import { createApprovedPythonFiles } from "./approved-python-files.js";
 import { resolvePath } from "./paths.js";
 import { nowIso, tokenUrlSafe } from "./utils.js";
 import { toolResult, toolError, toolResultText, bcfToolResult } from "./tool-results.js";
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const viewerHtmlPath = path.join(moduleDir, "static", "viewer.html");
-const pickerHtmlPath = path.join(moduleDir, "static", "python-files.html");
 const VIEWER_TITLE = "IFC MCP Viewer";
 const VIEWPOINT_TITLE = "IFC MCP Viewpoint";
-const MAX_VIEWER_RESULT_BYTES = 64 * 1024;
-const FILE_HANDOFF_EXPIRY_MS = 5 * 60_000;
-// The viewer SDK caps snapshot files at 256 KiB before base64 encoding.
-const MAX_VIEWER_IMAGE_BASE64_BYTES = 4 * Math.ceil((256 * 1024) / 3);
 
 export function createViewerSession({
-  files = createApprovedPythonFiles(),
   downloads = createDownloadStore(),
   preferredPort = DEFAULT_VIEWER_PORT,
   useDesktopViewer = false,
 } = {}) {
-  const { addApprovedPythonFile, clearApprovedPythonFiles, listApprovedPythonFiles,
-    removeApprovedPythonFile } = files;
   const { addDownload, clearDownloads, getDownload } = downloads;
 
   let activeView = null;
   let viewerServer = null;
   let viewerPort = null;
   let viewerToken = null;
-  let pythonFileToken = null;
   let viewerStartup = null;
   let viewerShutdown = null;
   let viewerLastSeen = 0;
@@ -57,9 +47,9 @@ export function createViewerSession({
     view.updatedAt = nowIso();
 
     const desktopResult = useDesktopViewer && await openWithDesktopViewer({ view, activeModel: activeModel(view) });
-    await ensureViewerServer();
-    if (desktopResult) return toolResult({ ...desktopResult, ...pythonFilePicker() });
+    if (desktopResult) return toolResult(desktopResult);
 
+    await ensureViewerServer();
     const response = viewerResponse(view, {
       addedModel: false,
       activeModel: activeModel(view),
@@ -68,11 +58,6 @@ export function createViewerSession({
       ...response,
       opened_viewer: true,
     });
-  }
-
-  async function openPythonFilePicker() {
-    await ensureViewerServer();
-    return pythonFilePicker();
   }
 
   async function loadIfcFile({
@@ -186,6 +171,7 @@ export function createViewerSession({
       bcfSource,
       bcfBytes,
       bcfFilename: bcfFilename || "viewpoint.bcfzip",
+      signal,
     });
     if (desktopResult) return desktopResult;
 
@@ -267,9 +253,7 @@ export function createViewerSession({
           viewerServer = null;
           viewerPort = null;
           viewerToken = null;
-          pythonFileToken = null;
           clearViewerState();
-          await clearApprovedPythonFiles();
         }
       })().finally(() => { viewerShutdown = null; });
     }
@@ -289,7 +273,6 @@ export function createViewerSession({
     server.unref();
     viewerPort = actualPort;
     viewerToken = token;
-    pythonFileToken = tokenUrlSafe(32);
     viewerServer = server;
     return actualPort;
   }
@@ -315,10 +298,6 @@ export function createViewerSession({
         return;
       }
       const parts = url.pathname.split("/").filter(Boolean);
-      if (url.pathname === "/python-files" || url.pathname === "/python-files/approved") {
-        await handlePythonFileRequest(request, response, url, origin);
-        return;
-      }
       const stateEndpoint = url.pathname === "/state";
       const modelEndpoint = parts.length === 2 && parts[0] === "models";
       const downloadEndpoint = parts.length === 2 && parts[0] === "downloads";
@@ -464,49 +443,6 @@ export function createViewerSession({
     return hasToken(viewerToken, request.headers["x-ifc-viewer-token"]);
   }
 
-  async function handlePythonFileRequest(request, response, url, origin) {
-    if (url.pathname === "/python-files") {
-      if (request.method !== "GET" && request.method !== "HEAD") {
-        sendJson(response, { error: "Method not allowed." }, 405);
-        return;
-      }
-      response.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
-      sendBytes(response, await fs.readFile(pickerHtmlPath), { contentType: "text/html; charset=utf-8" });
-      return;
-    }
-
-    const token = pythonFileToken;
-    if (!hasToken(token, request.headers["x-ifc-python-file-token"])) {
-      sendJson(response, { error: "Python file authorization is required." }, 403);
-      return;
-    }
-    if (request.method === "GET") {
-      sendJson(response, { files: listApprovedPythonFiles() });
-      return;
-    }
-    if (request.headers.origin !== origin) {
-      sendJson(response, { error: "File selection must come from the IFC MCP picker." }, 403);
-      return;
-    }
-    if (request.method === "DELETE") {
-      sendJson(response, { removed: await removeApprovedPythonFile(url.searchParams.get("id")) });
-      return;
-    }
-    if (request.method !== "POST") {
-      sendJson(response, { error: "Method not allowed." }, 405);
-      return;
-    }
-    try {
-      const name = decodeURIComponent(request.headers["x-ifc-file-name"] || "");
-      const expiresInMs = request.headers["x-ifc-file-handoff"] === "1" ? FILE_HANDOFF_EXPIRY_MS : undefined;
-      const file = await addApprovedPythonFile(name, request, Number(request.headers["content-length"]),
-        () => pythonFileToken === token && !viewerShutdown && !response.destroyed, expiresInMs);
-      sendJson(response, { file }, 201);
-    } catch (error) {
-      if (!response.destroyed) sendJson(response, { error: error.message }, 400);
-    }
-  }
-
   function ensureActiveView() {
     if (!activeView) {
       activeView = {
@@ -627,7 +563,6 @@ export function createViewerSession({
     const url = viewerUrl();
     return {
       url,
-      ...pythonFilePicker(),
       active_model_path: activeModel?.path || null,
       active_model_filename: activeModel?.filename || null,
       model_paths: view.models.map((model) => model.path),
@@ -642,11 +577,6 @@ export function createViewerSession({
       note:
         `Open ${url} to view the IFC model. The same local viewer is reused for added models and view-state changes.`,
     };
-  }
-
-  function pythonFilePicker() {
-    return { file_picker_url: `${viewerOrigin()}/python-files#${pythonFileToken}`,
-      python_files: listApprovedPythonFiles() };
   }
 
   function viewerOrigin() {
@@ -695,7 +625,7 @@ export function createViewerSession({
     clearDownloads();
   }
 
-  return { openViewer, openPythonFilePicker, loadIfcFile, clearViewer, setViewerBcfState,
+  return { openViewer, loadIfcFile, clearViewer, setViewerBcfState,
     createDownloadUrl, ensureViewerServer, stopViewerServer, clearViewerState,
     dispose() {
       disposed = true;
@@ -704,7 +634,7 @@ export function createViewerSession({
 }
 
 export const {
-  openViewer, openPythonFilePicker, loadIfcFile, clearViewer, setViewerBcfState,
+  openViewer, loadIfcFile, clearViewer, setViewerBcfState,
   createDownloadUrl, ensureViewerServer, stopViewerServer, clearViewerState: resetViewerForTests,
 } = createViewerSession({
   downloads: { addDownload, clearDownloads, getDownload },

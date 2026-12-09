@@ -20,13 +20,14 @@ function buildServer({
   python = null,
   context = {},
   onCall = null,
-  fileHandoffEntry = null,
+  // Hosts with their own sandbox, such as the desktop viewer, open it here.
+  openPythonSandbox = undefined,
   timeoutMs,
   maxConcurrentCalls,
 } = {}) {
   configureDesktopViewer(desktopViewer);
 
-  const sessions = createDesktopSessions({ fileHandoffEntry, useDesktopViewer: Boolean(desktopViewer) });
+  const sessions = createDesktopSessions({ useDesktopViewer: Boolean(desktopViewer), openPythonSandbox });
   const hostHandlers = createIfcMcpHostHandlers({ viewer, python });
   const toolHost = createIfcMcpToolHost({
     defaultHandlers: sessions.handlers,

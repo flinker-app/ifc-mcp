@@ -1,16 +1,12 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { promisify } from "node:util";
 import { viewerFetch } from "./fixtures/viewer-http.mjs";
-import { approvePythonFile } from "./fixtures/python-files.mjs";
 import JSZip from "jszip";
 
 import { Client } from "@modelcontextprotocol/client";
@@ -18,7 +14,6 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 import { toolResult, toolError } from "../src-node/tool-results.js";
 import { createBcfFile, readBcfTopicsFromBytes } from "../src-node/bcf.js";
-import { addApprovedPythonFile, getApprovedPythonFile, removeApprovedPythonFile } from "../src-node/approved-python-files.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sampleIfc = path.join(repoRoot, "examples", "sample.ifc");
@@ -59,7 +54,8 @@ test("MCP run-python schema uses plural files and explains file inputs", async (
     assert.match(runPython.description, /partial outputs before repeating an interrupted run/);
     assert.equal("file_path" in runPython.inputSchema.properties, false);
     assert.match(runPython.inputSchema.properties.code.description, /ifcopenshell\.open\("model\.ifc"\)/i);
-    assert.match(runPython.inputSchema.properties.files.description, /approved tool_path IDs/);
+    assert.match(runPython.inputSchema.properties.files.description, /full local IFC\/IFCZIP paths/);
+    assert.doesNotMatch(JSON.stringify(tools.tools), /file_handoff|file picker|tool_path/);
     assert.match(runPython.inputSchema.properties.files.description, /browser host/);
     assert.equal("working_directory" in runPython.inputSchema.properties, false);
     assert.equal("max_output_chars" in runPython.inputSchema.properties, false);
@@ -125,36 +121,26 @@ test("MCP run-python rejects old file_path argument", async () => {
   });
 });
 
-test("the desktop Python sandbox denies unapproved reads, host writes, and network access", async t => {
+test("the desktop Python sandbox reads only attached copies and denies host writes and network access", async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "ifc-mcp-boundary-test-"));
   const cache = path.join(root, "cache");
-  const approved = path.join(root, "approved.ifc");
-  const unapproved = path.join(root, "unapproved.ifc");
+  const attached = path.join(root, "attached.ifc");
+  const unattached = path.join(root, "unattached.ifc");
   const attemptedWrite = path.join(root, "outside.txt");
   const original = await fs.readFile(sampleIfc);
+  const getSandboxes = async () => (await fs.readdir(cache)).filter(name => name.startsWith("ifc-mcp-sandbox-"));
   t.after(async () => {
-    for (const file of [approved, unapproved, attemptedWrite]) await fs.rm(file, { force: true });
+    for (const file of [attached, unattached, attemptedWrite]) await fs.rm(file, { force: true });
     await fs.rmdir(cache);
     await fs.rmdir(root);
   });
   await fs.mkdir(cache);
-  await fs.writeFile(approved, original);
-  await fs.writeFile(unapproved, "unapproved model");
+  await fs.writeFile(attached, original);
+  await fs.writeFile(unattached, "unattached model");
   await withMcpClient(async client => {
-    const rejected = await client.callTool({ name: "run-python", arguments: { files: [approved], code: "raise AssertionError('should not execute')" } });
-    assert.equal(rejected.isError, true);
-    const { file_handoff, file_picker_url } = rejected.structuredContent;
-    assert.deepEqual(file_handoff.file_indices, [0]);
-    const picker = new URL(file_picker_url);
-    const probe = new URL("/health", picker).href;
-    const unapprovedResponse = await fetch(new URL("/python-files/approved", picker));
-    assert.equal(unapprovedResponse.status, 403);
-    const { stdout } = await promisify(execFile)(file_handoff.command, file_handoff.args);
-    const { files: [attached] } = JSON.parse(stdout);
-    assert.equal(attached.name, "approved.ifc");
-    const getCopies = async () => (await fs.readdir(cache)).filter(name => name.startsWith("ifc-mcp-approval-"));
-    assert.equal((await getCopies()).length, 1);
-    const output = await callJsonTool(client, "run-python", { files: [attached.tool_path], code: `
+    const { url } = await callJsonTool(client, "open-ifc-viewer", {});
+    const probe = new URL("/health", url).href;
+    const output = await callJsonTool(client, "run-python", { files: [attached], code: `
 from pathlib import Path
 from js import process
 import ifcopenshell
@@ -167,12 +153,12 @@ def denied(operation):
     return False
 
 host_fs = process.getBuiltinModule('node:fs')
-assert denied(lambda: host_fs.readFileSync(${JSON.stringify(unapproved)}))
-assert denied(lambda: host_fs.writeFileSync(${JSON.stringify(approved)}, 'changed'))
+assert denied(lambda: host_fs.readFileSync(${JSON.stringify(unattached)}))
+assert denied(lambda: host_fs.writeFileSync(${JSON.stringify(attached)}, 'changed'))
 assert denied(lambda: host_fs.writeFileSync(${JSON.stringify(attemptedWrite)}, 'unexpected'))
 if process.platform == 'linux':
-    assert denied(lambda: host_fs.truncateSync(${JSON.stringify(approved)}, 0))
-    assert denied(lambda: host_fs.chmodSync(${JSON.stringify(approved)}, 0o777))
+    assert denied(lambda: host_fs.truncateSync(${JSON.stringify(attached)}, 0))
+    assert denied(lambda: host_fs.chmodSync(${JSON.stringify(attached)}, 0o777))
 from js import fetch as host_fetch
 try:
     await host_fetch(${JSON.stringify(probe)})
@@ -180,67 +166,44 @@ except Exception:
     pass
 else:
     raise AssertionError('The sandbox reached the host server')
-model = ifcopenshell.open('approved.ifc')
+model = ifcopenshell.open('attached.ifc')
 assert len(model.by_type('IfcWall')) == 1
 Path('report.csv').write_text('walls\\n1\\n')
-Path('approved.ifc').write_text('changed copy')
+Path('attached.ifc').write_text('changed copy')
 result = process.pid
 ` });
+    assert.equal(output.uploaded_files[0].path, fsSync.realpathSync(attached));
     const report = output.saved_files.find(file => file.name === "report.csv");
     assert.ok(report?.url);
     assert.equal(await (await fetch(report.url)).text(), "walls\n1\n");
-    assert.deepEqual(await fs.readFile(approved), original);
+    assert.deepEqual(await fs.readFile(attached), original);
     await assert.rejects(fs.stat(attemptedWrite), { code: "ENOENT" });
-    assert.deepEqual(await getCopies(), []);
-    const consumed = await client.callTool({ name: "run-python", arguments: { files: [attached.tool_path], code: "raise AssertionError('should not execute')" } });
-    assert.equal(consumed.isError, true);
-    assert.equal(consumed.structuredContent.file_handoff, undefined);
 
-    const renewedUpload = await promisify(execFile)(file_handoff.command, file_handoff.args);
-    const { files: [renewed] } = JSON.parse(renewedUpload.stdout);
-    const repeat = await callJsonTool(client, "run-python", { files: [renewed.tool_path], code: `
+    // The same path can be attached again, and each call gets a fresh copy of the original.
+    const repeat = await callJsonTool(client, "run-python", { files: [attached], code: `
 from js import process
 import ifcopenshell
-assert len(ifcopenshell.open('approved.ifc').by_type('IfcWall')) == 1
+assert len(ifcopenshell.open('attached.ifc').by_type('IfcWall')) == 1
 result = process.pid
 ` });
     assert.equal(repeat.result, output.result);
-    assert.deepEqual(await getCopies(), []);
     const withoutFile = await callJsonTool(client, "run-python", { files: [], code: "from js import process; result = process.pid" });
     assert.equal(withoutFile.result, output.result);
 
-    const failedUpload = await promisify(execFile)(file_handoff.command, file_handoff.args);
-    const { files: [failedAttachment] } = JSON.parse(failedUpload.stdout);
-    const failed = await client.callTool({ name: "run-python", arguments: { files: [failedAttachment.tool_path], code: " " } });
+    const failed = await client.callTool({ name: "run-python", arguments: { files: [attached], code: " " } });
     assert.equal(failed.isError, true);
     assert.match(failed.content[0].text, /code must not be empty/);
-    assert.deepEqual(await getCopies(), []);
-
-    const manualId = await approvePythonFile(file_picker_url, approved);
-    const rejectedManual = await client.callTool({ name: "run-python", arguments: { files: [manualId], code: " " } });
-    assert.equal(rejectedManual.isError, true);
-    assert.equal((await getCopies()).length, 1);
-    const { python_files } = await callJsonTool(client, "open-ifc-viewer", {});
-    assert.equal(python_files.find(file => file.name === "approved.ifc").tool_path, manualId);
-    await callJsonTool(client, "run-python", { files: [manualId], code: "from pathlib import Path; assert Path('approved.ifc').is_file()" });
-    const revoke = new URL("/python-files/approved", picker);
-    revoke.searchParams.set("id", manualId);
-    const response = await fetch(revoke, { method: "DELETE", headers: { Origin: picker.origin, "X-IFC-Python-File-Token": picker.hash.slice(1) } });
-    assert.equal((await response.json()).removed, true);
-    assert.deepEqual(await getCopies(), []);
-    assert.deepEqual((await fs.readdir(cache)).filter(name => name.startsWith("ifc-mcp-sandbox-")), []);
-    const revoked = await client.callTool({ name: "run-python", arguments: { files: [manualId], code: "raise AssertionError('should not execute')" } });
-    assert.equal(revoked.isError, true);
-    assert.equal(revoked.structuredContent.file_handoff, undefined);
   }, { ...process.env, TMPDIR: cache, TMP: cache, TEMP: cache });
+  // Closing the connection removes the sandbox and its staged copies.
+  const deadline = Date.now() + 10_000;
+  while ((await getSandboxes()).length && Date.now() < deadline) await delay(50);
+  assert.deepEqual(await fs.readdir(cache), []);
 });
 
-test("two IFC sessions on one MCP connection isolate files, viewers, downloads and Python state", async () => {
+test("two IFC sessions on one MCP connection isolate viewers, downloads and Python state", async () => {
   await withMcpClient(async client => {
-    const { file_picker_url, ifc_session_id, url } = await callJsonTool(client, "open-ifc-viewer", {});
-    const firstFile = await approvePythonFile(file_picker_url, sampleIfc);
-    const secondFile = await approvePythonFile(file_picker_url, path.join(repoRoot, "tests-browser", "fixtures", "wall.ifc"));
-    const first = await callJsonTool(client, "run-python", { files: [firstFile], code: `
+    const { ifc_session_id, url } = await callJsonTool(client, "open-ifc-viewer", {});
+    const first = await callJsonTool(client, "run-python", { files: [sampleIfc], code: `
 from pathlib import Path
 from js import process
 assert Path('sample.ifc').is_file()
@@ -255,22 +218,12 @@ result = process.pid
     const other = (await client.callWithoutSession({ name: "open-ifc-viewer" })).structuredContent;
     assert.notEqual(other.ifc_session_id, ifc_session_id);
     assert.notEqual(other.url, url);
-    assert.deepEqual(other.python_files, []);
     assert.equal((await (await viewerFetch(other.url, "/metadata")).json()).model_count, 0);
-    const foreignFile = await client.callWithoutSession({ name: "run-python", arguments: {
-      files: [firstFile], code: "raise AssertionError('should not execute')", ifc_session_id: other.ifc_session_id,
-    } });
-    assert.equal(foreignFile.isError, true);
-    assert.equal(foreignFile.structuredContent.file_picker_url, other.file_picker_url);
     const foreignDownload = await client.callWithoutSession({ name: "show-ifc-file", arguments: {
       file_path: download, ifc_session_id: other.ifc_session_id,
     } });
     assert.equal(foreignDownload.isError, true);
     assert.equal((await fetch(new URL(new URL(download).pathname, other.url))).status, 404);
-    const foreignPicker = await fetch(new URL("/python-files/approved", other.file_picker_url), {
-      headers: { "X-IFC-Python-File-Token": new URL(file_picker_url).hash.slice(1) },
-    });
-    assert.equal(foreignPicker.status, 403);
     const unknown = await client.callWithoutSession({
       name: "open-ifc-viewer", arguments: { ifc_session_id: "unknown-session" },
     });
@@ -282,7 +235,7 @@ result = process.pid
     } }, { timeout: 180_000 });
     assert.equal(isolated.isError, false, isolated.content[0].text);
     assert.notEqual(isolated.structuredContent.result, first.result);
-    const second = await callJsonTool(client, "run-python", { files: [secondFile], code: `
+    const second = await callJsonTool(client, "run-python", { files: [path.join(repoRoot, "tests-browser", "fixtures", "wall.ifc")], code: `
 from pathlib import Path
 from js import process
 assert Path('wall.ifc').is_file()
@@ -293,56 +246,35 @@ result = process.pid
     assert.equal(second.result, first.result);
     const withoutFile = await callJsonTool(client, "run-python", { files: [], code: "from js import process; result = process.pid" });
     assert.equal(withoutFile.result, first.result);
-
-    const picker = new URL(file_picker_url);
-    const revoke = new URL("/python-files/approved", picker);
-    revoke.searchParams.set("id", firstFile);
-    const response = await fetch(revoke, { method: "DELETE", headers: { Origin: picker.origin, "X-IFC-Python-File-Token": picker.hash.slice(1) } });
-    assert.equal((await response.json()).removed, true);
-    const afterRevocation = await callJsonTool(client, "run-python", { files: [], code: `
-from pathlib import Path
-from js import process
-assert not Path('/tmp/ifc-mcp-codex-marker').exists()
-result = process.pid
-` });
-    assert.notEqual(afterRevocation.result, first.result);
   });
 });
 
-test("desktop file handoff cleans up a partial batch when the client cannot open an input", async () => {
+test("MCP run-python only attaches existing, nonempty IFC and IFCZIP files", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ifc-mcp-input-test-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const otherType = path.join(root, "notes.txt");
+  const empty = path.join(root, "empty.ifc");
+  const folder = path.join(root, "folder.ifc");
+  const link = path.join(root, "link.ifc");
+  await fs.writeFile(otherType, "private notes");
+  await fs.writeFile(empty, "");
+  await fs.mkdir(folder);
+  // Creating links needs extra rights on Windows.
+  const linked = await fs.symlink(otherType, link).then(() => true, () => false);
+
   await withMcpClient(async client => {
-    const missing = path.join(os.tmpdir(), `missing-${crypto.randomUUID()}.ifc`);
-    const result = await client.callTool({ name: "run-python", arguments: {
-      files: [sampleIfc, missing], code: "raise AssertionError('should not execute')",
-    } });
-    assert.equal(result.isError, true);
-    const { file_handoff, file_picker_url } = result.structuredContent;
-    assert.deepEqual(file_handoff.file_indices, [0, 1]);
-    await assert.rejects(promisify(execFile)(file_handoff.command, file_handoff.args), /ENOENT/);
-    const picker = new URL(file_picker_url);
-    const response = await fetch(new URL("/python-files/approved", picker), {
-      headers: { "X-IFC-Python-File-Token": picker.hash.slice(1) },
-    });
-    assert.deepEqual(await response.json(), { files: [] });
+    const refused = async (files, message) => {
+      const result = await client.callTool({ name: "run-python", arguments: { files, code: "raise AssertionError('should not execute')" } });
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, message);
+    };
+    await refused([sampleIfc, path.join(root, "missing.ifc")], /files\[1\] does not exist/);
+    await refused([otherType], /files\[0\] must be a local IFC or IFCZIP path/);
+    await refused([path.join(root, "missing.txt")], /files\[0\] must be a local IFC or IFCZIP path/);
+    await refused([empty], /files\[0\] must be a nonempty IFC or IFCZIP file/);
+    await refused([folder], /files\[0\] must be a nonempty IFC or IFCZIP file/);
+    if (linked) await refused([link], /files\[0\] must have one of these suffixes/);
   });
-});
-
-test("unused file handoffs expire and remove their temporary copies", async t => {
-  const { tool_path } = await addApprovedPythonFile("unused.ifc", Readable.from(["IFC"]), 3, () => true, 100);
-  t.after(() => removeApprovedPythonFile(tool_path));
-  const { localPath } = getApprovedPythonFile(tool_path);
-  const directory = path.dirname(localPath);
-  const deadline = Date.now() + 5000;
-  while (fsSync.existsSync(directory) && Date.now() < deadline) await delay(20);
-  assert.equal(getApprovedPythonFile(tool_path), undefined);
-  await assert.rejects(fs.stat(directory), { code: "ENOENT" });
-});
-
-test("IFC intake rejects an upload that exceeds temporary disk space before reading it", async () => {
-  let opened = false;
-  const source = Readable.from((function* () { opened = true; yield "IFC"; })());
-  await assert.rejects(addApprovedPythonFile("large.ifc", source, Number.MAX_SAFE_INTEGER, () => true), /Not enough temporary disk space/);
-  assert.equal(opened, false);
 });
 
 test("MCP run-python mounts IFC paths with spaces for direct Python open", async () => {
@@ -374,7 +306,7 @@ print(json.dumps({
     });
 
     const parsed = JSON.parse(output.stdout);
-    assert.match(output.uploaded_files[0].path, /^ifc-file:[\w-]+$/);
+    assert.equal(output.uploaded_files[0].path, fsSync.realpathSync(ifcPath));
     assert.equal(output.uploaded_files[0].name, "Snowdon Towers Sample Architectural_IFC2x3.ifc");
     assert.equal(parsed.mounted_name, "Snowdon Towers Sample Architectural_IFC2x3.ifc");
     assert.equal(parsed.magic, "ISO-10303-");
@@ -410,7 +342,7 @@ print(json.dumps({
     });
 
     const parsed = JSON.parse(output.stdout);
-    assert.ok(output.uploaded_files.every(file => /^ifc-file:[\w-]+$/.test(file.path)));
+    assert.deepEqual(output.uploaded_files.map(file => file.path), [firstPath, secondPath].map(file => fsSync.realpathSync(file)));
     assert.deepEqual(parsed.mounted_names, ["sample.ifc", "sample copy.ifc"]);
     assert.deepEqual(parsed.schemas, ["IFC4", "IFC4"]);
     assert.deepEqual(parsed.wall_counts, [1, 1]);
@@ -698,10 +630,7 @@ async function withMcpClient(callback, env = process.env) {
 }
 
 async function callRunPython(client, args) {
-  if (!args.files.length) return callJsonTool(client, "run-python", args);
-  const { file_picker_url } = await callJsonTool(client, "open-ifc-viewer", {});
-  const files = await Promise.all(args.files.map(file => approvePythonFile(file_picker_url, file)));
-  return callJsonTool(client, "run-python", { ...args, files });
+  return callJsonTool(client, "run-python", args);
 }
 
 async function callJsonTool(client, name, args) {
