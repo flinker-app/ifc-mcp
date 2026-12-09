@@ -55,7 +55,7 @@ that path to IFC MCP, which gives Python a private copy of the file. There is
 nothing else to select, upload or approve.
 
 Use `run-python` with `bcf-client` to create BCF viewpoints, including
-orthographic cameras. The connected browser viewer returns a rendered screenshot
+orthographic cameras. The connected viewer returns a rendered screenshot
 with the application status and issues from `set-bcf-view`.
 
 ## Installation
